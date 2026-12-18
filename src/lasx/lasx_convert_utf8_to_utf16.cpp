@@ -1,3 +1,37 @@
+// depends on "tables/utf8_to_latin1_tables.h"
+template <endianness big_endian>
+simdutf_really_inline size_t convert_1_2_byte_utf8_to_utf16_16(
+    const char *input, uint16_t leading_mask, char16_t *utf16_output) {
+  const __m128i in = __lsx_vld(reinterpret_cast<const uint8_t *>(input), 0);
+  const __m128i next = __lsx_vld(reinterpret_cast<const uint8_t *>(input), 1);
+  const __m128i is_lead = __lsx_vsle_bu(__lsx_vldi(0xc0), in);
+  const __m128i combined =
+      __lsx_vbitsel_v(__lsx_vslli_b(in, 6), next, __lsx_vldi(0x3f));
+  const __m128i low = __lsx_vbitsel_v(in, combined, is_lead);
+  const __m128i high =
+      __lsx_vand_v(__lsx_vsrli_b(in, 2), __lsx_vand_v(is_lead, __lsx_vldi(7)));
+  const uint8_t lo = uint8_t(leading_mask);
+  const uint8_t hi = uint8_t(leading_mask >> 8);
+  __m128i shuffle =
+      __lsx_vinsgr2vr_d(__lsx_vldi(0), tables::utf8_to_latin1::pack_8[lo], 0);
+  shuffle = __lsx_vinsgr2vr_d(
+      shuffle, tables::utf8_to_latin1::pack_8[hi] + 0x0808080808080808, 1);
+  const __m128i low_packed = __lsx_vshuf_b(__lsx_vldi(0), low, shuffle);
+  const __m128i high_packed = __lsx_vshuf_b(__lsx_vldi(0), high, shuffle);
+  __m128i first, second;
+  if constexpr (match_system(big_endian)) {
+    first = __lsx_vilvl_b(high_packed, low_packed);
+    second = __lsx_vilvh_b(high_packed, low_packed);
+  } else {
+    first = __lsx_vilvl_b(low_packed, high_packed);
+    second = __lsx_vilvh_b(low_packed, high_packed);
+  }
+  const size_t lo_count = count_ones(lo);
+  __lsx_vst(first, reinterpret_cast<uint8_t *>(utf16_output), 0);
+  __lsx_vst(second, reinterpret_cast<uint8_t *>(utf16_output + lo_count), 0);
+  return lo_count + count_ones(hi);
+}
+
 // Convert up to 16 bytes from utf8 to utf16 using a mask indicating the
 // end of the code points. Only the least significant 12 bits of the mask
 // are accessed.
@@ -56,7 +90,7 @@ size_t convert_masked_utf8_to_utf16(const char *input,
 
   // 2 byte sequences occur in short bursts in languages like Greek and Russian.
   if ((utf8_end_of_code_point_mask & 0xFFFF) == 0xAAAA) {
-    // We want to take 6 2-byte UTF-8 code units and turn them into 6 2-byte
+    // We want to take 8 2-byte UTF-8 code units and turn them into 8 2-byte
     // UTF-16 code units.
     __m128i composed = convert_utf8_2_byte_to_utf16(in);
     // Byte swap if necessary
@@ -65,8 +99,8 @@ size_t convert_masked_utf8_to_utf16(const char *input,
     }
 
     __lsx_vst(composed, reinterpret_cast<uint16_t *>(utf16_output), 0);
-    utf16_output += 8; // We wrote 6 16-bit characters.
-    return 16;         // We consumed 12 bytes.
+    utf16_output += 8; // We wrote 8 16-bit characters.
+    return 16;         // We consumed 16 bytes.
   }
 
   /// We do not have a fast path available, or the fast path is unimportant, so

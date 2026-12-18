@@ -1,10 +1,17 @@
 #include "simdutf.h"
+// Overridden by kernels that must clear the upper vector state before calling
+// scalar code (see simdutf/haswell/begin.h).
+#define SIMDUTF_VZEROUPPER() (void)0
 
 #include "encoding_types.cpp"
 #include "error.cpp"
+#ifndef SIMDUTF_REGULAR_VISUAL_STUDIO
+SIMDUTF_DISABLE_UNUSED_WARNING
+#endif
 // The large tables should be included once and they
 // should not depend on a kernel.
 #include "tables/utf8_to_utf16_tables.h"
+#include "tables/utf8_to_latin1_tables.h"
 #include "tables/utf16_to_utf8_tables.h"
 #include "tables/utf32_to_utf16_tables.h"
 // The normalization tables are large (~18k lines). Only compile them in when a
@@ -24,9 +31,6 @@
 // only for peculiar build targets.
 
 // The best choice should always come first!
-#ifndef SIMDUTF_REGULAR_VISUAL_STUDIO
-SIMDUTF_DISABLE_UNUSED_WARNING
-#endif
 #include "simdutf/arm64.h"
 #include "simdutf/icelake.h"
 #include "simdutf/haswell.h"
@@ -87,6 +91,7 @@ SIMDUTF_POP_DISABLE_WARNINGS
     (SIMDUTF_FEATURE_UTF16 || SIMDUTF_FEATURE_UTF32 || SIMDUTF_FEATURE_LATIN1)
   #include "simdutf/scalar/utf8_to_utf16/valid_utf8_to_utf16.h"
   #include "simdutf/scalar/utf8_to_utf16/utf8_to_utf16.h"
+  #include "simdutf/scalar/utf8_to_utf16/utf8_to_utf16_with_replacement.h"
 #endif // SIMDUTF_FEATURE_UTF8 && (SIMDUTF_FEATURE_UTF16 ||
        // SIMDUTF_FEATURE_UTF32 || SIMDUTF_FEATURE_LATIN1)
 

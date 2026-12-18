@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.18)
 project(simdutf
   DESCRIPTION "Fast Unicode validation, transcoding and processing"
   LANGUAGES C CXX
-  VERSION 9.0.0
+  VERSION 9.5.1
 )
 
 include (TestBigEndian)
@@ -23,8 +23,8 @@ include(GNUInstallDirs)
 include(CTest)
 include(cmake/simdutf-flags.cmake)
 
-set(SIMDUTF_LIB_VERSION "34.0.0" CACHE STRING "simdutf library version")
-set(SIMDUTF_LIB_SOVERSION "34" CACHE STRING "simdutf library soversion")
+set(SIMDUTF_LIB_VERSION "39.0.0" CACHE STRING "simdutf library version")
+set(SIMDUTF_LIB_SOVERSION "39" CACHE STRING "simdutf library soversion")
 option(SIMDUTF_TESTS "Whether the tests are included as part of the CMake Build." ON)
 option(SIMDUTF_FAST_TESTS "Whether parameters to the tests are adapted to make them execute quicker" OFF)
 option(SIMDUTF_TOOL_TESTS "Whether to tests the tools" OFF)
@@ -62,12 +62,24 @@ set(SIMDUTF_SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR})
 add_subdirectory(src)
 add_subdirectory(singleheader)
 
+set(SIMDUTF_BUILD_BENCHMARKS OFF)
+if (SIMDUTF_BENCHMARKS)
+  if((CMAKE_CXX_COMPILER_ID MATCHES GNU) AND (CMAKE_CXX_COMPILER_VERSION VERSION_LESS "8.0"))
+    message(STATUS "The benchmark tool requires GCC 8.0 or better.")
+  else()
+    set(SIMDUTF_BUILD_BENCHMARKS ON)
+  endif()
+endif()
+
 if (SIMDUTF_TESTS)
   message(STATUS "The tests are enabled.")
   add_subdirectory(tests)
-else(SIMDUTF_TESTS)
+elseif (SIMDUTF_BUILD_BENCHMARKS)
+  message(STATUS "The tests are disabled, building only the test helpers needed by the benchmarks.")
+  add_subdirectory(tests)
+else()
   message(STATUS "The tests are disabled.")
-endif(SIMDUTF_TESTS)
+endif()
 
 
 if (SIMDUTF_TOOLS)
@@ -79,16 +91,10 @@ if (SIMDUTF_TOOLS)
 endif()
 
 
-if (SIMDUTF_BENCHMARKS)
-  if(NOT SIMDUTF_TESTS)
-    message(STATUS "You have enabled the benchmarks, but not the tests. We don't allow running the benchmarks without the tests.")
-  elseif((CMAKE_CXX_COMPILER_ID MATCHES GNU) AND (CMAKE_CXX_COMPILER_VERSION VERSION_LESS "8.0"))
-    message(STATUS "The benchmark tool requires GCC 8.0 or better.")
-  else()
-    message(STATUS "The benchmarks can be disabled by setting SIMDUTF_BENCHMARKS, e.g., -D SIMDUTF_BENCHMARKS=OFF.")
-    add_subdirectory(benchmarks)
-  endif()
-else()
+if (SIMDUTF_BUILD_BENCHMARKS)
+  message(STATUS "The benchmarks can be disabled by setting SIMDUTF_BENCHMARKS, e.g., -D SIMDUTF_BENCHMARKS=OFF.")
+  add_subdirectory(benchmarks)
+elseif (NOT SIMDUTF_BENCHMARKS)
   message(STATUS "The benchmarks can be enabled by setting SIMDUTF_BENCHMARKS, e.g., -D SIMDUTF_BENCHMARKS=ON.")
 endif()
 

@@ -7,6 +7,7 @@
 // Sometimes logging is useful, but we want it disabled by default
 // and free of any logging code in release builds.
 #ifdef SIMDUTF_LOGGING
+  #include <cstdlib>
   #include <iostream>
   #define simdutf_log(msg)                                                     \
     std::cout << "[" << __FUNCTION__ << "]: " << msg << std::endl              \
@@ -181,6 +182,20 @@
   #define simdutf_maybe_unused [[maybe_unused]]
 #else
   #define simdutf_maybe_unused
+#endif
+
+#if SIMDUTF_CPLUSPLUS > 202302L && defined(__has_cpp_attribute)
+  #if __has_cpp_attribute(indeterminate)
+    #define simdutf_indeterminate [[indeterminate]]
+  #endif
+#endif
+#if !defined(simdutf_indeterminate) && defined(__has_attribute)
+  #if __has_attribute(uninitialized)
+    #define simdutf_indeterminate __attribute__((uninitialized))
+  #endif
+#endif
+#ifndef simdutf_indeterminate
+  #define simdutf_indeterminate
 #endif
 
 #endif // SIMDUTF_COMMON_DEFS_H

@@ -1,6 +1,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <array>
+#include <cstdlib>
+#include <algorithm>
+#include <vector>
 
 #include "helpers/common.h"
 #include "simdutf.h"
@@ -10,7 +13,17 @@ constexpr std::array options = {
     simdutf::base64_url,
     simdutf::base64_default_no_padding,
     simdutf::base64_url_with_padding,
+    simdutf::base64_default_or_url,
+    simdutf::base64_default_accept_garbage,
+    simdutf::base64_url_accept_garbage,
+    simdutf::base64_default_or_url_accept_garbage,
 };
+
+constexpr bool accepts_garbage(simdutf::base64_options option) {
+  return option == simdutf::base64_default_accept_garbage ||
+         option == simdutf::base64_url_accept_garbage ||
+         option == simdutf::base64_default_or_url_accept_garbage;
+}
 
 constexpr std::array last_chunk = {
     simdutf::last_chunk_handling_options::loose,
@@ -57,6 +70,7 @@ void decode(std::span<const FromChar> base64_, const auto selected_option,
     // stop_before_partial reports 2 but decodes 0). Only assert equality for
     // loose to avoid false positives.
     if (last_chunk_option == simdutf::last_chunk_handling_options::loose &&
+        !accepts_garbage(selected_option) &&
         r.convertresult.error == simdutf::error_code::SUCCESS &&
         binarylength != r.convertresult.count) {
       std::cerr << "binary_length_from_base64 (" << binarylength
@@ -123,7 +137,21 @@ void decode_safe(std::span<const FromChar> base64_, const auto selected_option,
     }
   } break;
   case simdutf::error_code::SUCCESS: {
-    // possibility to compare with the normal function
+    std::vector<char> expected(simdutf::maximal_binary_length_from_base64(
+        base64.data(), base64.size()));
+    const auto expectedresult =
+        simdutf::base64_to_binary(base64.data(), base64.size(), expected.data(),
+                                  selected_option, last_chunk_option);
+    if (expectedresult.error != simdutf::error_code::SUCCESS ||
+        expectedresult.count != outlen ||
+        !std::equal(output.begin(), output.begin() + outlen,
+                    expected.begin())) {
+      std::cerr << "base64_to_binary_safe disagrees with base64_to_binary: "
+                << "decode_buf_size=" << decode_buf_size << " outlen=" << outlen
+                << " safe result=" << convertresult
+                << " regular result=" << expectedresult << '\n';
+      std::abort();
+    }
   } break;
   default:;
   }
@@ -278,7 +306,12 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   switch (action) {
   case 0: {
     const std::span<const char> chardata{(const char*)data, size};
-    roundtrip(chardata, selected_option, selected_last_chunk, line_length);
+    const auto encode_option =
+        (selected_option == simdutf::base64_default_or_url ||
+         accepts_garbage(selected_option))
+            ? simdutf::base64_default
+            : selected_option;
+    roundtrip(chardata, encode_option, selected_last_chunk, line_length);
   } break;
   case 1: {
     const std::span<const char> chardata{(const char*)data, size};

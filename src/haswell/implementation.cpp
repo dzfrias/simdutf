@@ -8,13 +8,11 @@ namespace {
 #endif
 using namespace simd;
 
-#if SIMDUTF_FEATURE_ASCII || SIMDUTF_FEATURE_DETECT_ENCODING ||                \
-    SIMDUTF_FEATURE_UTF8
+#if SIMDUTF_FEATURE_UTF8 || SIMDUTF_FEATURE_DETECT_ENCODING
 simdutf_really_inline bool is_ascii(const simd8x64<uint8_t> &input) {
   return input.reduce_or().is_ascii();
 }
-#endif // SIMDUTF_FEATURE_ASCII || SIMDUTF_FEATURE_DETECT_ENCODING ||
-       // SIMDUTF_FEATURE_UTF8
+#endif // SIMDUTF_FEATURE_UTF8 || SIMDUTF_FEATURE_DETECT_ENCODING
 
 #if SIMDUTF_FEATURE_UTF8 || SIMDUTF_FEATURE_DETECT_ENCODING
 simdutf_really_inline simd8<bool>
@@ -105,15 +103,17 @@ namespace utf16 {
 
 #if SIMDUTF_FEATURE_UTF8 && SIMDUTF_FEATURE_UTF16
   // transcoding from UTF-8 to UTF-16
-  #include "generic/utf8_to_utf16/valid_utf8_to_utf16.h"
   #include "generic/utf8_to_utf16/utf8_to_utf16.h"
+  #include "generic/utf8_to_utf16/valid_utf8_to_utf16.h"
   #include "generic/utf8/utf16_length_from_utf8_bytemask.h"
+  // transcoding from UTF-16 to UTF-8
+  #include "generic/utf16_to_utf8/utf16_to_utf8_with_replacement.h"
 #endif // SIMDUTF_FEATURE_UTF8 && SIMDUTF_FEATURE_UTF16
 
 #if SIMDUTF_FEATURE_UTF8 && SIMDUTF_FEATURE_UTF32
   // transcoding from UTF-8 to UTF-32
-  #include "generic/utf8_to_utf32/valid_utf8_to_utf32.h"
   #include "generic/utf8_to_utf32/utf8_to_utf32.h"
+  #include "generic/utf8_to_utf32/valid_utf8_to_utf32.h"
   #include "generic/utf32.h"
 #endif // SIMDUTF_FEATURE_UTF8 && SIMDUTF_FEATURE_UTF32
 
@@ -145,6 +145,13 @@ namespace utf16 {
   #include "generic/find.h"
 #endif // SIMDUTF_FEATURE_BASE64
 
+#if SIMDUTF_FEATURE_DETECT_ENCODING
+  #include "haswell/avx2_detect_encodings.cpp"
+  #include "generic/detect_encodings.h"
+#endif // SIMDUTF_FEATURE_DETECT_ENCODING
+
+#include "generic/aligned_split.h"
+
 namespace simdutf {
 namespace SIMDUTF_IMPLEMENTATION {
 
@@ -157,157 +164,94 @@ implementation::detect_encodings(const char *input,
   if (bom_encoding != encoding_type::unspecified) {
     return bom_encoding;
   }
-
-  int out = 0;
-  uint32_t utf16_err = (length % 2);
-  uint32_t utf32_err = (length % 4);
-  uint32_t ends_with_high = 0;
-  const auto v_d8 = simd8<uint8_t>::splat(0xd8);
-  const auto v_f8 = simd8<uint8_t>::splat(0xf8);
-  const auto v_fc = simd8<uint8_t>::splat(0xfc);
-  const auto v_dc = simd8<uint8_t>::splat(0xdc);
-  const __m256i standardmax = _mm256_set1_epi32(0x10ffff);
-  const __m256i offset = _mm256_set1_epi32(0xffff2000);
-  const __m256i standardoffsetmax = _mm256_set1_epi32(0xfffff7ff);
-  __m256i currentmax = _mm256_setzero_si256();
-  __m256i currentoffsetmax = _mm256_setzero_si256();
-
-  utf8_checker c{};
-  buf_block_reader<64> reader(reinterpret_cast<const uint8_t *>(input), length);
-  while (reader.has_full_block()) {
-    simd::simd8x64<uint8_t> in(reader.full_block());
-    // utf8 checks
-    c.check_next_input(in);
-
-    // utf16le checks
-    auto in0 = simd16<uint16_t>(in.chunks[0]);
-    auto in1 = simd16<uint16_t>(in.chunks[1]);
-    const auto t0 = in0.shr<8>();
-    const auto t1 = in1.shr<8>();
-    const auto in2 = simd16<uint16_t>::pack(t0, t1);
-    const auto surrogates_wordmask = (in2 & v_f8) == v_d8;
-    const uint32_t surrogates_bitmask = surrogates_wordmask.to_bitmask();
-    const auto vL = (in2 & v_fc) == v_dc;
-    const uint32_t L = vL.to_bitmask();
-    const uint32_t H = L ^ surrogates_bitmask;
-    utf16_err |= (((H << 1) | ends_with_high) != L);
-    ends_with_high = (H & 0x80000000) != 0;
-
-    // utf32le checks
-    currentmax = _mm256_max_epu32(in.chunks[0], currentmax);
-    currentoffsetmax = _mm256_max_epu32(_mm256_add_epi32(in.chunks[0], offset),
-                                        currentoffsetmax);
-    currentmax = _mm256_max_epu32(in.chunks[1], currentmax);
-    currentoffsetmax = _mm256_max_epu32(_mm256_add_epi32(in.chunks[1], offset),
-                                        currentoffsetmax);
-
-    reader.advance();
-  }
-
-  uint8_t block[64]{};
-  size_t idx = reader.block_index();
-  std::memcpy(block, &input[idx], length - idx);
-  simd::simd8x64<uint8_t> in(block);
-  c.check_next_input(in);
-
-  // utf16le last block check
-  auto in0 = simd16<uint16_t>(in.chunks[0]);
-  auto in1 = simd16<uint16_t>(in.chunks[1]);
-  const auto t0 = in0.shr<8>();
-  const auto t1 = in1.shr<8>();
-  const auto in2 = simd16<uint16_t>::pack(t0, t1);
-  const auto surrogates_wordmask = (in2 & v_f8) == v_d8;
-  const uint32_t surrogates_bitmask = surrogates_wordmask.to_bitmask();
-  const auto vL = (in2 & v_fc) == v_dc;
-  const uint32_t L = vL.to_bitmask();
-  const uint32_t H = L ^ surrogates_bitmask;
-  utf16_err |= (((H << 1) | ends_with_high) != L);
-  // this is required to check for last byte ending in high and end of input
-  // is reached
-  ends_with_high = (H & 0x80000000) != 0;
-  utf16_err |= ends_with_high;
-
-  // utf32le last block check
-  currentmax = _mm256_max_epu32(in.chunks[0], currentmax);
-  currentoffsetmax = _mm256_max_epu32(_mm256_add_epi32(in.chunks[0], offset),
-                                      currentoffsetmax);
-  currentmax = _mm256_max_epu32(in.chunks[1], currentmax);
-  currentoffsetmax = _mm256_max_epu32(_mm256_add_epi32(in.chunks[1], offset),
-                                      currentoffsetmax);
-
-  reader.advance();
-
-  c.check_eof();
-  bool is_valid_utf8 = !c.errors();
-  __m256i is_zero =
-      _mm256_xor_si256(_mm256_max_epu32(currentmax, standardmax), standardmax);
-  utf32_err |= (_mm256_testz_si256(is_zero, is_zero) == 0);
-
-  is_zero = _mm256_xor_si256(
-      _mm256_max_epu32(currentoffsetmax, standardoffsetmax), standardoffsetmax);
-  utf32_err |= (_mm256_testz_si256(is_zero, is_zero) == 0);
-  if (is_valid_utf8) {
-    out |= encoding_type::UTF8;
-  }
-  if (utf16_err == 0) {
-    out |= encoding_type::UTF16_LE;
-  }
-  if (utf32_err == 0) {
-    out |= encoding_type::UTF32_LE;
-  }
-  return out;
+  return encoding_detection::detect_encodings(input, length);
 }
 #endif // SIMDUTF_FEATURE_DETECT_ENCODING
 
 #if SIMDUTF_FEATURE_UTF8 || SIMDUTF_FEATURE_DETECT_ENCODING
+simdutf_really_inline bool validate_utf8_unsplit(const char *buf,
+                                                 size_t len) noexcept {
+  return haswell::utf8_validation::generic_validate_utf8(buf, len);
+}
+
 simdutf_warn_unused bool
 implementation::validate_utf8(const char *buf, size_t len) const noexcept {
-  return haswell::utf8_validation::generic_validate_utf8(buf, len);
+  return aligned_split::all<validate_utf8_unsplit>(
+      buf, len, aligned_split::utf8_head(buf, len));
 }
 #endif // SIMDUTF_FEATURE_UTF8 || SIMDUTF_FEATURE_DETECT_ENCODING
 
 #if SIMDUTF_FEATURE_UTF8
+simdutf_really_inline result
+validate_utf8_with_errors_unsplit(const char *buf, size_t len) noexcept {
+  return haswell::utf8_validation::generic_validate_utf8_with_errors(buf, len);
+}
+
 simdutf_warn_unused result implementation::validate_utf8_with_errors(
     const char *buf, size_t len) const noexcept {
-  return haswell::utf8_validation::generic_validate_utf8_with_errors(buf, len);
+  return aligned_split::first_error<validate_utf8_with_errors_unsplit>(
+      buf, len, aligned_split::utf8_head(buf, len));
 }
 #endif // SIMDUTF_FEATURE_UTF8
 
 #if SIMDUTF_FEATURE_ASCII
+simdutf_really_inline bool validate_ascii_unsplit(const char *buf,
+                                                  size_t len) noexcept {
+  return haswell::ascii_validation::generic_validate_ascii(buf, len);
+}
+
 simdutf_warn_unused bool
 implementation::validate_ascii(const char *buf, size_t len) const noexcept {
-  return haswell::ascii_validation::generic_validate_ascii(buf, len);
+  return aligned_split::all<validate_ascii_unsplit>(
+      buf, len, aligned_split::head(buf, len));
+}
+
+simdutf_really_inline result
+validate_ascii_with_errors_unsplit(const char *buf, size_t len) noexcept {
+  return haswell::ascii_validation::generic_validate_ascii_with_errors(buf,
+                                                                       len);
 }
 
 simdutf_warn_unused result implementation::validate_ascii_with_errors(
     const char *buf, size_t len) const noexcept {
-  return haswell::ascii_validation::generic_validate_ascii_with_errors(buf,
-                                                                       len);
+  return aligned_split::first_error<validate_ascii_with_errors_unsplit>(
+      buf, len, aligned_split::head(buf, len));
 }
 #endif // SIMDUTF_FEATURE_ASCII
 
 #if SIMDUTF_FEATURE_UTF16 && SIMDUTF_FEATURE_ASCII
-simdutf_warn_unused bool
-implementation::validate_utf16le_as_ascii(const char16_t *buf,
-                                          size_t len) const noexcept {
+simdutf_really_inline bool
+validate_utf16le_as_ascii_unsplit(const char16_t *buf, size_t len) noexcept {
   return haswell::utf16::validate_utf16_as_ascii_with_errors<
              endianness::LITTLE>(buf, len)
              .error == SUCCESS;
 }
 
 simdutf_warn_unused bool
-implementation::validate_utf16be_as_ascii(const char16_t *buf,
+implementation::validate_utf16le_as_ascii(const char16_t *buf,
                                           size_t len) const noexcept {
+  return aligned_split::all<validate_utf16le_as_ascii_unsplit>(
+      buf, len, aligned_split::head(buf, len));
+}
+
+simdutf_really_inline bool
+validate_utf16be_as_ascii_unsplit(const char16_t *buf, size_t len) noexcept {
   return haswell::utf16::validate_utf16_as_ascii_with_errors<endianness::BIG>(
              buf, len)
              .error == SUCCESS;
 }
+
+simdutf_warn_unused bool
+implementation::validate_utf16be_as_ascii(const char16_t *buf,
+                                          size_t len) const noexcept {
+  return aligned_split::all<validate_utf16be_as_ascii_unsplit>(
+      buf, len, aligned_split::head(buf, len));
+}
 #endif // SIMDUTF_FEATURE_UTF16 && SIMDUTF_FEATURE_ASCII
 
 #if SIMDUTF_FEATURE_UTF16 || SIMDUTF_FEATURE_DETECT_ENCODING
-simdutf_warn_unused bool
-implementation::validate_utf16le(const char16_t *buf,
-                                 size_t len) const noexcept {
+simdutf_really_inline bool validate_utf16le_unsplit(const char16_t *buf,
+                                                    size_t len) noexcept {
   if (simdutf_unlikely(len == 0)) {
     // empty input is valid UTF-16. protect the implementation from
     // handling nullptr
@@ -326,12 +270,18 @@ implementation::validate_utf16le(const char16_t *buf,
   return scalar::utf16::validate<endianness::LITTLE>(buf + res.count,
                                                      len - res.count);
 }
+
+simdutf_warn_unused bool
+implementation::validate_utf16le(const char16_t *buf,
+                                 size_t len) const noexcept {
+  return aligned_split::all<validate_utf16le_unsplit>(
+      buf, len, aligned_split::utf16_head<endianness::LITTLE>(buf, len));
+}
 #endif // SIMDUTF_FEATURE_UTF16 || SIMDUTF_FEATURE_DETECT_ENCODING
 
 #if SIMDUTF_FEATURE_UTF16
-simdutf_warn_unused bool
-implementation::validate_utf16be(const char16_t *buf,
-                                 size_t len) const noexcept {
+simdutf_really_inline bool validate_utf16be_unsplit(const char16_t *buf,
+                                                    size_t len) noexcept {
   if (simdutf_unlikely(len == 0)) {
     // empty input is valid UTF-16. protect the implementation from
     // handling nullptr
@@ -351,8 +301,15 @@ implementation::validate_utf16be(const char16_t *buf,
                                                   len - res.count);
 }
 
-simdutf_warn_unused result implementation::validate_utf16le_with_errors(
-    const char16_t *buf, size_t len) const noexcept {
+simdutf_warn_unused bool
+implementation::validate_utf16be(const char16_t *buf,
+                                 size_t len) const noexcept {
+  return aligned_split::all<validate_utf16be_unsplit>(
+      buf, len, aligned_split::utf16_head<endianness::BIG>(buf, len));
+}
+
+simdutf_really_inline result
+validate_utf16le_with_errors_unsplit(const char16_t *buf, size_t len) noexcept {
 
   const result res =
       haswell::utf16::validate_utf16_with_errors<endianness::LITTLE>(buf, len);
@@ -366,8 +323,14 @@ simdutf_warn_unused result implementation::validate_utf16le_with_errors(
   }
 }
 
-simdutf_warn_unused result implementation::validate_utf16be_with_errors(
+simdutf_warn_unused result implementation::validate_utf16le_with_errors(
     const char16_t *buf, size_t len) const noexcept {
+  return aligned_split::first_error<validate_utf16le_with_errors_unsplit>(
+      buf, len, aligned_split::utf16_head<endianness::LITTLE>(buf, len));
+}
+
+simdutf_really_inline result
+validate_utf16be_with_errors_unsplit(const char16_t *buf, size_t len) noexcept {
   const result res =
       haswell::utf16::validate_utf16_with_errors<endianness::BIG>(buf, len);
   if (res.count != len) {
@@ -380,21 +343,49 @@ simdutf_warn_unused result implementation::validate_utf16be_with_errors(
   }
 }
 
+simdutf_warn_unused result implementation::validate_utf16be_with_errors(
+    const char16_t *buf, size_t len) const noexcept {
+  return aligned_split::first_error<validate_utf16be_with_errors_unsplit>(
+      buf, len, aligned_split::utf16_head<endianness::BIG>(buf, len));
+}
+
+simdutf_really_inline void
+to_well_formed_utf16le_unsplit(const char16_t *input, size_t len,
+                               char16_t *output) noexcept {
+  return utf16fix_avx<endianness::LITTLE>(input, len, output);
+}
+
 void implementation::to_well_formed_utf16le(const char16_t *input, size_t len,
                                             char16_t *output) const noexcept {
-  return utf16fix_avx<endianness::LITTLE>(input, len, output);
+  aligned_split::transform<to_well_formed_utf16le_unsplit>(
+      input, len, output,
+      aligned_split::utf16_head<endianness::LITTLE>(input, len));
+}
+
+simdutf_really_inline void
+to_well_formed_utf16be_unsplit(const char16_t *input, size_t len,
+                               char16_t *output) noexcept {
+  return utf16fix_avx<endianness::BIG>(input, len, output);
 }
 
 void implementation::to_well_formed_utf16be(const char16_t *input, size_t len,
                                             char16_t *output) const noexcept {
-  return utf16fix_avx<endianness::BIG>(input, len, output);
+  aligned_split::transform<to_well_formed_utf16be_unsplit>(
+      input, len, output,
+      aligned_split::utf16_head<endianness::BIG>(input, len));
 }
 #endif // SIMDUTF_FEATURE_UTF16
 
 #if SIMDUTF_FEATURE_UTF32 || SIMDUTF_FEATURE_DETECT_ENCODING
+simdutf_really_inline bool validate_utf32_unsplit(const char32_t *buf,
+                                                  size_t len) noexcept {
+  return utf32::validate(buf, len);
+}
+
 simdutf_warn_unused bool
 implementation::validate_utf32(const char32_t *buf, size_t len) const noexcept {
-  return utf32::validate(buf, len);
+  return aligned_split::all<validate_utf32_unsplit>(
+      buf, len, aligned_split::head(buf, len));
 }
 #endif // SIMDUTF_FEATURE_UTF32 || SIMDUTF_FEATURE_DETECT_ENCODING
 
@@ -715,60 +706,37 @@ simdutf_warn_unused size_t implementation::convert_utf16be_to_utf8(
   return saved_bytes;
 }
 
+template <endianness big_endian>
+simdutf_really_inline full_result convert_utf16_to_utf8_with_details(
+    const char16_t *buf, size_t len, char *utf8_output) {
+  std::pair<result, char *> ret =
+      haswell::avx2_convert_utf16_to_utf8_with_errors<big_endian>(buf, len,
+                                                                  utf8_output);
+  if (ret.first.error) {
+    return full_result(ret.first.error, ret.first.count,
+                       size_t(ret.second - utf8_output));
+  }
+  if (ret.first.count != len) {
+    full_result sres =
+        scalar::utf16_to_utf8::convert_with_errors<big_endian, false>(
+            buf + ret.first.count, len - ret.first.count, ret.second, 0);
+    return full_result(sres.error, ret.first.count + sres.input_count,
+                       size_t(ret.second - utf8_output) + sres.output_count);
+  }
+  return full_result(error_code::SUCCESS, len,
+                     size_t(ret.second - utf8_output));
+}
+
 simdutf_warn_unused result implementation::convert_utf16le_to_utf8_with_errors(
     const char16_t *buf, size_t len, char *utf8_output) const noexcept {
-  // ret.first.count is always the position in the buffer, not the number of
-  // code units written even if finished
-  std::pair<result, char *> ret =
-      haswell::avx2_convert_utf16_to_utf8_with_errors<endianness::LITTLE>(
-          buf, len, utf8_output);
-  if (ret.first.error) {
-    return ret.first;
-  } // Can return directly since scalar fallback already found correct
-    // ret.first.count
-  if (ret.first.count != len) { // All good so far, but not finished
-    result scalar_res =
-        scalar::utf16_to_utf8::convert_with_errors<endianness::LITTLE>(
-            buf + ret.first.count, len - ret.first.count, ret.second);
-    if (scalar_res.error) {
-      scalar_res.count += ret.first.count;
-      return scalar_res;
-    } else {
-      ret.second += scalar_res.count;
-    }
-  }
-  ret.first.count =
-      ret.second -
-      utf8_output; // Set count to the number of 8-bit code units written
-  return ret.first;
+  return convert_utf16_to_utf8_with_details<endianness::LITTLE>(buf, len,
+                                                                utf8_output);
 }
 
 simdutf_warn_unused result implementation::convert_utf16be_to_utf8_with_errors(
     const char16_t *buf, size_t len, char *utf8_output) const noexcept {
-  // ret.first.count is always the position in the buffer, not the number of
-  // code units written even if finished
-  std::pair<result, char *> ret =
-      haswell::avx2_convert_utf16_to_utf8_with_errors<endianness::BIG>(
-          buf, len, utf8_output);
-  if (ret.first.error) {
-    return ret.first;
-  } // Can return directly since scalar fallback already found correct
-    // ret.first.count
-  if (ret.first.count != len) { // All good so far, but not finished
-    result scalar_res =
-        scalar::utf16_to_utf8::convert_with_errors<endianness::BIG>(
-            buf + ret.first.count, len - ret.first.count, ret.second);
-    if (scalar_res.error) {
-      scalar_res.count += ret.first.count;
-      return scalar_res;
-    } else {
-      ret.second += scalar_res.count;
-    }
-  }
-  ret.first.count =
-      ret.second -
-      utf8_output; // Set count to the number of 8-bit code units written
-  return ret.first;
+  return convert_utf16_to_utf8_with_details<endianness::BIG>(buf, len,
+                                                             utf8_output);
 }
 
 simdutf_warn_unused size_t implementation::convert_valid_utf16le_to_utf8(
@@ -792,6 +760,7 @@ simdutf_warn_unused size_t implementation::convert_utf32_to_utf8(
   }
   size_t saved_bytes = ret.second - utf8_output;
   if (ret.first != buf + len) {
+    SIMDUTF_VZEROUPPER();
     const size_t scalar_saved_bytes = scalar::utf32_to_utf8::convert(
         ret.first, len - (ret.first - buf), ret.second);
     if (scalar_saved_bytes == 0) {
@@ -1099,22 +1068,51 @@ void implementation::change_endianness_utf16(const char16_t *input,
   utf16::change_endianness_utf16(input, length, output);
 }
 
+simdutf_really_inline size_t count_utf16le_unsplit(const char16_t *input,
+                                                   size_t length) noexcept {
+  return utf16::count_code_points<endianness::LITTLE>(input, length);
+}
+
 simdutf_warn_unused size_t implementation::count_utf16le(
     const char16_t *input, size_t length) const noexcept {
-  return utf16::count_code_points<endianness::LITTLE>(input, length);
+  return aligned_split::sum<count_utf16le_unsplit>(
+      input, length, aligned_split::head(input, length));
+}
+
+simdutf_really_inline size_t count_utf16be_unsplit(const char16_t *input,
+                                                   size_t length) noexcept {
+  return utf16::count_code_points<endianness::BIG>(input, length);
 }
 
 simdutf_warn_unused size_t implementation::count_utf16be(
     const char16_t *input, size_t length) const noexcept {
-  return utf16::count_code_points<endianness::BIG>(input, length);
+  return aligned_split::sum<count_utf16be_unsplit>(
+      input, length, aligned_split::head(input, length));
 }
 #endif // SIMDUTF_FEATURE_UTF16
 
 #if SIMDUTF_FEATURE_UTF8
-simdutf_warn_unused size_t
-implementation::count_utf8(const char *in, size_t size) const noexcept {
+simdutf_really_inline size_t count_utf8_unsplit(const char *in,
+                                                size_t size) noexcept {
   return utf8::count_code_points_bytemask(in, size);
 }
+
+simdutf_warn_unused size_t
+implementation::count_utf8(const char *in, size_t size) const noexcept {
+  return aligned_split::sum<count_utf8_unsplit>(in, size,
+                                                aligned_split::head(in, size));
+}
+simdutf_really_inline utf8_result
+validate_utf8_with_counts_unsplit(const char *buf, size_t len) noexcept {
+  return haswell::utf8_validation::generic_validate_utf8_with_counts(buf, len);
+}
+
+simdutf_warn_unused utf8_result implementation::validate_utf8_with_counts(
+    const char *buf, size_t len) const noexcept {
+  return aligned_split::with_counts<validate_utf8_with_counts_unsplit>(
+      buf, len, aligned_split::utf8_head(buf, len));
+}
+
 #endif // SIMDUTF_FEATURE_UTF8
 
 #if SIMDUTF_FEATURE_UTF8 && SIMDUTF_FEATURE_LATIN1
@@ -1125,34 +1123,64 @@ simdutf_warn_unused size_t implementation::latin1_length_from_utf8(
 #endif // SIMDUTF_FEATURE_UTF8 && SIMDUTF_FEATURE_LATIN1
 
 #if SIMDUTF_FEATURE_UTF8 && SIMDUTF_FEATURE_UTF16
-simdutf_warn_unused size_t implementation::utf8_length_from_utf16le(
-    const char16_t *input, size_t length) const noexcept {
+simdutf_really_inline size_t utf8_length_from_utf16le_unsplit(
+    const char16_t *input, size_t length) noexcept {
   return utf16::utf8_length_from_utf16_bytemask<endianness::LITTLE>(input,
                                                                     length);
 }
 
+simdutf_warn_unused size_t implementation::utf8_length_from_utf16le(
+    const char16_t *input, size_t length) const noexcept {
+  return aligned_split::sum<utf8_length_from_utf16le_unsplit>(
+      input, length, aligned_split::head(input, length));
+}
+
+simdutf_really_inline size_t utf8_length_from_utf16be_unsplit(
+    const char16_t *input, size_t length) noexcept {
+  return utf16::utf8_length_from_utf16_bytemask<endianness::BIG>(input, length);
+}
+
 simdutf_warn_unused size_t implementation::utf8_length_from_utf16be(
     const char16_t *input, size_t length) const noexcept {
-  return utf16::utf8_length_from_utf16_bytemask<endianness::BIG>(input, length);
+  return aligned_split::sum<utf8_length_from_utf16be_unsplit>(
+      input, length, aligned_split::head(input, length));
 }
 #endif // SIMDUTF_FEATURE_UTF8 && SIMDUTF_FEATURE_UTF16
 
 #if SIMDUTF_FEATURE_UTF16 && SIMDUTF_FEATURE_UTF32
+simdutf_really_inline size_t utf32_length_from_utf16le_unsplit(
+    const char16_t *input, size_t length) noexcept {
+  return utf16::utf32_length_from_utf16<endianness::LITTLE>(input, length);
+}
+
 simdutf_warn_unused size_t implementation::utf32_length_from_utf16le(
     const char16_t *input, size_t length) const noexcept {
-  return utf16::utf32_length_from_utf16<endianness::LITTLE>(input, length);
+  return aligned_split::sum<utf32_length_from_utf16le_unsplit>(
+      input, length, aligned_split::head(input, length));
+}
+
+simdutf_really_inline size_t utf32_length_from_utf16be_unsplit(
+    const char16_t *input, size_t length) noexcept {
+  return utf16::utf32_length_from_utf16<endianness::BIG>(input, length);
 }
 
 simdutf_warn_unused size_t implementation::utf32_length_from_utf16be(
     const char16_t *input, size_t length) const noexcept {
-  return utf16::utf32_length_from_utf16<endianness::BIG>(input, length);
+  return aligned_split::sum<utf32_length_from_utf16be_unsplit>(
+      input, length, aligned_split::head(input, length));
 }
 #endif // SIMDUTF_FEATURE_UTF16 && SIMDUTF_FEATURE_UTF32
 
 #if SIMDUTF_FEATURE_UTF8 && SIMDUTF_FEATURE_UTF16
+simdutf_really_inline size_t
+utf16_length_from_utf8_unsplit(const char *input, size_t length) noexcept {
+  return utf8::utf16_length_from_utf8_bytemask(input, length);
+}
+
 simdutf_warn_unused size_t implementation::utf16_length_from_utf8(
     const char *input, size_t length) const noexcept {
-  return utf8::utf16_length_from_utf8_bytemask(input, length);
+  return aligned_split::sum<utf16_length_from_utf8_unsplit>(
+      input, length, aligned_split::head(input, length));
 }
 simdutf_warn_unused result
 implementation::utf8_length_from_utf16le_with_replacement(
@@ -1171,22 +1199,28 @@ implementation::utf8_length_from_utf16be_with_replacement(
 simdutf_warn_unused size_t
 implementation::convert_utf16le_to_utf8_with_replacement(
     const char16_t *input, size_t length, char *utf8_buffer) const noexcept {
-  return scalar::utf16_to_utf8::convert_with_replacement<endianness::LITTLE>(
+  return utf16_to_utf8::convert_with_replacement_via(
+      [](const char16_t *b, size_t l, char *o) {
+        return convert_utf16_to_utf8_with_details<endianness::LITTLE>(b, l, o);
+      },
       input, length, utf8_buffer);
 }
 
 simdutf_warn_unused size_t
 implementation::convert_utf16be_to_utf8_with_replacement(
     const char16_t *input, size_t length, char *utf8_buffer) const noexcept {
-  return scalar::utf16_to_utf8::convert_with_replacement<endianness::BIG>(
+  return utf16_to_utf8::convert_with_replacement_via(
+      [](const char16_t *b, size_t l, char *o) {
+        return convert_utf16_to_utf8_with_details<endianness::BIG>(b, l, o);
+      },
       input, length, utf8_buffer);
 }
 
 #endif // SIMDUTF_FEATURE_UTF8 && SIMDUTF_FEATURE_UTF16
 
 #if SIMDUTF_FEATURE_UTF8 && SIMDUTF_FEATURE_LATIN1
-simdutf_warn_unused size_t implementation::utf8_length_from_latin1(
-    const char *input, size_t len) const noexcept {
+simdutf_really_inline size_t
+utf8_length_from_latin1_unsplit(const char *input, size_t len) noexcept {
   const uint8_t *data = reinterpret_cast<const uint8_t *>(input);
   size_t answer = len / sizeof(__m256i) * sizeof(__m256i);
   size_t i = 0;
@@ -1240,18 +1274,30 @@ simdutf_warn_unused size_t implementation::utf8_length_from_latin1(
   return answer + scalar::latin1::utf8_length_from_latin1(
                       reinterpret_cast<const char *>(data + i), len - i);
 }
+
+simdutf_warn_unused size_t implementation::utf8_length_from_latin1(
+    const char *input, size_t len) const noexcept {
+  return aligned_split::sum<utf8_length_from_latin1_unsplit>(
+      input, len, aligned_split::head(input, len));
+}
 #endif // SIMDUTF_FEATURE_UTF8 && SIMDUTF_FEATURE_LATIN1
 
 #if SIMDUTF_FEATURE_UTF8 && SIMDUTF_FEATURE_UTF32
+simdutf_really_inline size_t
+utf8_length_from_utf32_unsplit(const char32_t *input, size_t length) noexcept {
+  return utf32::utf8_length_from_utf32(input, length);
+}
+
 simdutf_warn_unused size_t implementation::utf8_length_from_utf32(
     const char32_t *input, size_t length) const noexcept {
-  return utf32::utf8_length_from_utf32(input, length);
+  return aligned_split::sum<utf8_length_from_utf32_unsplit>(
+      input, length, aligned_split::head(input, length));
 }
 #endif // SIMDUTF_FEATURE_UTF8 && SIMDUTF_FEATURE_UTF32
 
 #if SIMDUTF_FEATURE_UTF16 && SIMDUTF_FEATURE_UTF32
-simdutf_warn_unused size_t implementation::utf16_length_from_utf32(
-    const char32_t *input, size_t length) const noexcept {
+simdutf_really_inline size_t
+utf16_length_from_utf32_unsplit(const char32_t *input, size_t length) noexcept {
   const __m256i v_00000000 = _mm256_setzero_si256();
   const __m256i v_ffff0000 = _mm256_set1_epi32((uint32_t)0xffff0000);
   size_t pos = 0;
@@ -1268,12 +1314,24 @@ simdutf_warn_unused size_t implementation::utf16_length_from_utf32(
   return count +
          scalar::utf32::utf16_length_from_utf32(input + pos, length - pos);
 }
+
+simdutf_warn_unused size_t implementation::utf16_length_from_utf32(
+    const char32_t *input, size_t length) const noexcept {
+  return aligned_split::sum<utf16_length_from_utf32_unsplit>(
+      input, length, aligned_split::head(input, length));
+}
 #endif // SIMDUTF_FEATURE_UTF16 && SIMDUTF_FEATURE_UTF32
 
 #if SIMDUTF_FEATURE_UTF8 && SIMDUTF_FEATURE_UTF32
+simdutf_really_inline size_t
+utf32_length_from_utf8_unsplit(const char *input, size_t length) noexcept {
+  return utf8::count_code_points(input, length);
+}
+
 simdutf_warn_unused size_t implementation::utf32_length_from_utf8(
     const char *input, size_t length) const noexcept {
-  return utf8::count_code_points(input, length);
+  return aligned_split::sum<utf32_length_from_utf8_unsplit>(
+      input, length, aligned_split::head(input, length));
 }
 #endif // SIMDUTF_FEATURE_UTF8 && SIMDUTF_FEATURE_UTF32
 

@@ -17,6 +17,7 @@
   - [Example](#example)
   - [API](#api)
   - [Unicode normalization](#unicode-normalization)
+  - [Cost of the safe conversion functions](#cost-of-the-safe-conversion-functions)
   - [Base64](#base64)
   - [Find](#find)
   - [C++20 and std::span usage in simdutf](#c20-and-stdspan-usage-in-simdutf)
@@ -27,6 +28,7 @@
   - [Compiling without the C++ standard library](#compiling-without-the-c-standard-library)
   - [C API](#c-api-c11-or-better)
   - [SIMDUTF\_USE\_STATIC\_INITIALIZATION](#simdutf_use_static_initialization)
+  - [ABI compatibility](#abi-compatibility)
   - [Thread safety](#thread-safety)
   - [References](#references)
   - [License](#license)
@@ -92,7 +94,32 @@ The simdutf library is used by:
 - [fluentbit](https://github.com/fluent/fluent-bit), Fast and Lightweight Logs, Metrics and Traces processor for Linux, BSD, OSX and Windows,
 - [ghostty](https://github.com/ghostty-org/ghostty), Fast terminal emulator,
 - [uWebSockets](https://github.com/uNetworking/uWebSockets), web server for the most demanding of applications,
-- [vte](https://gitlab.gnome.org/GNOME/vte) (0.81.0 or better), a virtual terminal widget for GTK applications.
+- [vte](https://gitlab.gnome.org/GNOME/vte) (0.81.0 or better), a virtual terminal widget for GTK applications,
+- Microsoft products: [Edge](https://www.microsoft.com/edge), [Teams](https://www.microsoft.com/microsoft-teams), [VS Code](https://code.visualstudio.com), and the SQL Server Python driver [mssql-python](https://github.com/microsoft/mssql-python),
+- [Deno](https://deno.com), a JavaScript, TypeScript and WebAssembly runtime,
+- [ClickHouse](https://github.com/ClickHouse/ClickHouse), a real-time analytics database management system,
+- [Apache Doris](https://doris.apache.org), a real-time analytics database,
+- [Apache Impala](https://impala.apache.org), a distributed SQL query engine for Apache Hadoop,
+- [SereneDB](https://github.com/serenedb/serenedb), a real-time search and analytics database,
+- [Cocos](https://github.com/cocos/cocos-engine), a cross-platform game engine,
+- [Tencent KuiklyUI](https://github.com/Tencent-TDS/KuiklyUI), a Kotlin Multiplatform UI framework,
+- [Samsung Escargot](https://github.com/Samsung/escargot), a lightweight JavaScript engine,
+- [rspamd](https://rspamd.com), a fast spam filtering system,
+- [Jami](https://jami.net) and [OpenDHT](https://github.com/savoirfairelinux/opendht), a peer-to-peer communication platform and its distributed hash table,
+- [Rio](https://github.com/raphamorim/rio), a hardware-accelerated GPU terminal emulator,
+- [Geode](https://github.com/geode-sdk/geode), a Geometry Dash modding framework,
+- [UZDoom](https://github.com/UZDoom/UZDoom), a source port for Doom engine games,
+- [nodejs-mobile](https://github.com/nodejs-mobile/nodejs-mobile), Node.js for Android and iOS,
+- [Wasmer Edge.js](https://github.com/wasmerio/edgejs), a JavaScript runtime for edge computing,
+- [react-native-quick-crypto](https://github.com/margelo/react-native-quick-crypto) and [react-native-nitro-fetch](https://github.com/margelo/react-native-nitro-fetch), React Native libraries by Margelo,
+- [react-native-quick-base64](https://github.com/craftzdog/react-native-quick-base64), a fast base64 module for React Native,
+- [turbodbc](https://github.com/blue-yonder/turbodbc), a Python module to access relational databases via ODBC,
+- [Prom++](https://github.com/deckhouse/prompp), a high-performance fork of Prometheus,
+- [fastgltf](https://github.com/spnda/fastgltf), a fast glTF 2.0 library,
+- [AUI](https://github.com/aui-framework/aui), a declarative UI toolkit for C++20,
+- [PhotoshopAPI](https://github.com/EmilDohne/PhotoshopAPI), a library to read and write Photoshop files,
+- [zsv](https://github.com/liquidaty/zsv), a fast CSV parser and toolkit,
+- [MoonBit](https://github.com/moonbitlang/moon), the build system and package manager of the MoonBit language.
 
 
 
@@ -129,7 +156,7 @@ Please refer to our benchmarking tool for a proper interpretation of the numbers
 ## Requirements
 
 - C++17 compatible compiler. We support LLVM clang, GCC, Visual Studio. Be aware that GCC under Windows is buggy and thus unsupported.
-- For high speed, you should have a recent 64-bit system (e.g., ARM, x64, RISC-V with vector extensions, Loongson, POWER). On Loongson processors, LASX runtime dispatching is only enabled on GCC 15+, not on LLVM or older versions of GCC.
+- For high speed, you should have a recent 64-bit system (e.g., ARM, x64, RISC-V with vector extensions, Loongson, POWER). On Loongson processors, LASX runtime dispatching is only enabled on GCC 15+ and LLVM, not on older versions of GCC.
 - If you rely on CMake, you should use a recent CMake (at least 3.18); otherwise you may use the [single header version](#single-header-version). The library is also available from [Microsoft's vcpkg](https://github.com/simdutf/simdutf-vcpkg), from [conan](https://conan.io/center/recipes/simdutf), from [FreeBSD's port](https://cgit.freebsd.org/ports/tree/converters/simdutf), from [brew](https://formulae.brew.sh/formula/simdutf), and many other systems.
 - AVX-512 support require a processor with AVX512-VBMI2 (Ice Lake or better, AMD Zen 4 or better) and a recent compiler (GCC 8 or better, Visual Studio 2022 or better, LLVM clang 6 or better). You need a correspondingly recent assembler such as gas (2.30+) or nasm (2.14+): recent compilers usually come with recent assemblers. If you mix a recent compiler with an incompatible/old assembler (e.g., when using a recent compiler with an old Linux distribution), you may get errors at build time because the compiler produces instructions that the assembler does not recognize: you should update your assembler to match your compiler (e.g., upgrade binutils to version 2.30 or better under Linux) or use an older compiler matching the capabilities of your assembler.
 - To benefit from RISC-V Vector Extensions on RISC-V systems, you should compile specifically for the desired architecture. E.g., add `-march=rv64gcv` as a compiler flag when using a version of GCC or LLVM which supports these extensions (such as GCC 14 or better). The command `CXXFLAGS=-march=rv64gcv cmake -B build` may suffice.
@@ -149,7 +176,7 @@ Linux or macOS users might follow the following instructions if they have a rece
 
 1. Pull the library in a directory
    ```
-   wget https://github.com/simdutf/simdutf/releases/download/v9.0.0/singleheader.zip
+   wget https://github.com/simdutf/simdutf/releases/download/v9.5.1/singleheader.zip
    unzip singleheader.zip
    ```
    You can replace `wget` by `curl -OL https://...` if you prefer.
@@ -190,7 +217,7 @@ You may also use a package manager. E.g.,  [we have a complete example using vcp
 
 ## Single-header version
 
-You can create a single-header version of the library where all of the code is put into two files (`simdutf.h` and `simdutf.cpp`). We publish a zip archive containing these files, e.g., see https://github.com/simdutf/simdutf/releases/download/v9.0.0/singleheader.zip
+You can create a single-header version of the library where all of the code is put into two files (`simdutf.h` and `simdutf.cpp`). We publish a zip archive containing these files, e.g., see https://github.com/simdutf/simdutf/releases/download/v9.5.1/singleheader.zip
 
 You may generate it on your own using a Python script.
 
@@ -553,6 +580,24 @@ simdutf_warn_unused bool validate_utf8(const char *buf, size_t len) noexcept;
 simdutf_warn_unused result validate_utf8_with_errors(const char *buf, size_t len) noexcept;
 
 /**
+ * Validate the UTF-8 string and stop on error, while counting the number of
+ * continuation bytes and of four-byte sequences in the valid prefix.
+ *
+ * These two counts are enough to derive, without a second pass over the input,
+ * both the number of code points (input_count - continuation_count) and the
+ * number of UTF-16 code units (input_count - continuation_count +
+ * four_byte_count) of the valid prefix. The utf32_length() and utf16_length()
+ * helpers return them.
+ *
+ * @param buf the UTF-8 string to validate.
+ * @param len the length of the string in bytes.
+ * @return a utf8_result struct with an error code, the number of bytes in the
+ * valid prefix (input_count), and the counts of continuation bytes and of
+ * four-byte sequences within it.
+ */
+simdutf_warn_unused utf8_result validate_utf8_with_counts(const char *buf, size_t len) noexcept;
+
+/**
  * Using native endianness; Validate the UTF-16 string.
  * This function may be best when you expect the input to be almost always valid.
  * Otherwise, consider using validate_utf16_with_errors.
@@ -649,6 +694,36 @@ simdutf_warn_unused bool validate_utf32(const char32_t *buf, size_t len) noexcep
  */
 simdutf_warn_unused result validate_utf32_with_errors(const char32_t *buf, size_t len) noexcept;
 
+```
+
+The `validate_utf8_with_counts` function returns a `simdutf::utf8_result` instead of a `simdutf::result`:
+
+```cpp
+struct utf8_result {
+  error_code error;
+  size_t input_count;        // number of bytes in the valid prefix
+  size_t continuation_count; // continuation bytes within the valid prefix
+  size_t four_byte_count;    // four-byte sequences within the valid prefix
+
+  // input_count - continuation_count + four_byte_count
+  size_t utf16_length() const noexcept;
+
+  // input_count - continuation_count (the number of code points)
+  size_t utf32_length() const noexcept;
+};
+```
+
+On success, `input_count` is the length of the whole input; otherwise it is the number of bytes preceding the first invalid byte. Because every byte is either a leading byte or a continuation byte, these counts give you the size of the corresponding UTF-16 output and the number of code points directly, without a second pass over the input:
+
+```cpp
+  std::string utf8 = "cœur 😀";
+  simdutf::utf8_result res = simdutf::validate_utf8_with_counts(utf8.data(), utf8.size());
+  if (res.error == simdutf::error_code::SUCCESS) {
+    size_t utf16_words = res.utf16_length();  // UTF-16 code units
+    size_t code_points = res.utf32_length();  // Unicode code points (UTF-32 code units)
+  } else {
+    std::cerr << "invalid UTF-8 after " << res.input_count << " bytes" << std::endl;
+  }
 ```
 
 Given a potentially invalid UTF-16 input, you may want to make it correct, by using a replacement character whenever needed. We have fast functions for this purpose (`to_well_formed_utf16`, `to_well_formed_utf16le`, and `to_well_formed_utf16be`). They can either copy the string while fixing it, or they can be used to fix a string in-place.
@@ -768,7 +843,7 @@ simdutf_warn_unused size_t count_utf8(const char * input, size_t length) noexcep
 
 ```
 
-Prior to transcoding an input, you need to allocate enough memory to receive the result. We have fast function that scan the input and compute the size of the output. These include `utf8_length_from_latin1`, `latin1_length_from_utf8`, `utf16_length_from_utf8`, `utf32_length_from_utf8`, `utf8_length_from_utf16` (and LE/BE variants), `utf16_length_from_utf32`, `utf32_length_from_utf16` (LE/BE), and several others. Most functions do not validate the input and may return implementation-defined results for invalid strings. Special `_with_replacement` variants for UTF-16 to UTF-8 length computation return a `simdutf::result` struct containing both the required byte count and a `SURROGATE` flag when the input contains surrogates (matched or not), allowing safe handling with the replacement character `U+FFFD` while still providing the correct output length. These helper functions are designed to be called before actual transcoding to pre-allocate properly sized output buffers.
+Prior to transcoding an input, you need to allocate enough memory to receive the result. We have fast function that scan the input and compute the size of the output. These include `utf8_length_from_latin1`, `latin1_length_from_utf8`, `utf16_length_from_utf8`, `utf32_length_from_utf8`, `utf8_length_from_utf16` (and LE/BE variants), `utf16_length_from_utf32`, `utf32_length_from_utf16` (LE/BE), and several others. Most functions do not validate the input and may return implementation-defined results for invalid strings. `utf16_length_from_utf8`, `utf32_length_from_utf8`, `latin1_length_from_utf8` and `utf8_length_from_utf16` (and LE/BE variants) still return a safe buffer size on invalid input: the validating conversions (`convert_utf8_to_utf16`, `convert_utf8_to_utf32`, `convert_utf8_to_latin1`, `convert_utf16_to_utf8` and their variants) reject such input without writing past that size. Special `_with_replacement` variants for UTF-16 to UTF-8 length computation return a `simdutf::result` struct containing both the required byte count and a `SURROGATE` flag when the input contains surrogates (matched or not), allowing safe handling with the replacement character `U+FFFD` while still providing the correct output length. `utf16_length_from_utf8_with_replacement` returns a `simdutf::utf8_to_utf16_result`: `count` is the exact UTF-16 length, `error` is the first UTF-8 error code (or `SUCCESS`), and `error_offset` stores the byte index of up to 16 ill-formed subsequences. Pass that value to `convert_utf8_to_utf16_with_replacement`. These helper functions are designed to be called before actual transcoding to pre-allocate properly sized output buffers.
 
 
 
@@ -786,8 +861,9 @@ simdutf_warn_unused size_t utf8_length_from_latin1(const char * input, size_t le
 /**
  * Compute the number of bytes that this UTF-8 string would require in Latin1 format.
  *
- * This function does not validate the input. It is acceptable to pass invalid UTF-8 strings but in such cases
- * the result is implementation defined.
+ * This function does not validate the input. It is acceptable to pass invalid UTF-8 strings. The result is then
+ * implementation defined, but it remains a safe buffer size: convert_utf8_to_latin1 and
+ * convert_utf8_to_latin1_with_errors never write more bytes than this function returns, even when they reject the input.
  *
  * This function is not BOM-aware.
  *
@@ -834,8 +910,11 @@ simdutf_warn_unused size_t latin1_length_from_utf32(size_t length) noexcept;
 /**
  * Compute the number of 2-byte code units that this UTF-8 string would require in UTF-16 format.
  *
- * This function does not validate the input. It is acceptable to pass invalid UTF-8 strings but in such cases
- * the result is implementation defined.
+ * This function does not validate the input. It is acceptable to pass invalid UTF-8 strings. The result is then
+ * implementation defined, but it remains a safe buffer size: convert_utf8_to_utf16, convert_utf8_to_utf16le,
+ * convert_utf8_to_utf16be and their _with_errors variants never write more char16_t than this function returns,
+ * even when they reject the input. To transcode invalid input instead of rejecting it, use
+ * utf16_length_from_utf8_with_replacement and convert_utf8_to_utf16_with_replacement.
  *
  * @param input         the UTF-8 string to process
  * @param length        the length of the string in bytes
@@ -849,8 +928,10 @@ simdutf_warn_unused size_t utf16_length_from_utf8(const char * input, size_t len
  *
  * This function is equivalent to count_utf8
  *
- * This function does not validate the input. It is acceptable to pass invalid UTF-8 strings but in such cases
- * the result is implementation defined.
+ * This function does not validate the input. It is acceptable to pass invalid UTF-8 strings. The result is then
+ * implementation defined, but it remains a safe buffer size: convert_utf8_to_utf32 and
+ * convert_utf8_to_utf32_with_errors never write more char32_t than this function returns, even when they reject
+ * the input.
  *
  * This function is not BOM-aware.
  *
@@ -894,8 +975,9 @@ simdutf_warn_unused result utf8_length_from_utf16_with_replacement(const char16_
 /**
  * Compute the number of bytes that this UTF-16LE string would require in UTF-8 format.
  *
- * This function does not validate the input. It is acceptable to pass invalid UTF-16 strings but in such cases
- * the result is implementation defined.
+ * This function does not validate the input. It is acceptable to pass invalid UTF-16 strings. The result is then
+ * implementation defined, but it remains a safe buffer size: convert_utf16le_to_utf8 and
+ * convert_utf16le_to_utf8_with_errors never write more bytes than this function returns, even when they reject the input.
  *
  * @param input         the UTF-16LE string to convert
  * @param length        the length of the string in 2-byte code units (char16_t)
@@ -906,8 +988,9 @@ simdutf_warn_unused size_t utf8_length_from_utf16le(const char16_t * input, size
 /**
  * Compute the number of bytes that this UTF-16BE string would require in UTF-8 format.
  *
- * This function does not validate the input. It is acceptable to pass invalid UTF-16 strings but in such cases
- * the result is implementation defined.
+ * This function does not validate the input. It is acceptable to pass invalid UTF-16 strings. The result is then
+ * implementation defined, but it remains a safe buffer size: convert_utf16be_to_utf8 and
+ * convert_utf16be_to_utf8_with_errors never write more bytes than this function returns, even when they reject the input.
  *
  * @param input         the UTF-16BE string to convert
  * @param length        the length of the string in 2-byte code units (char16_t)
@@ -1091,6 +1174,12 @@ simdutf_warn_unused size_t convert_latin1_to_utf8(const char * input, size_t len
  *
  * This function is suitable to work with inputs from untrusted sources.
  *
+ * Using convert_latin1_to_utf8_safe instead of convert_latin1_to_utf8 comes
+ * with a significant penalty in some cases, being up to four times slower,
+ * especially on short inputs. If you have allocated the output buffer so that
+ * it contains utf8_length_from_latin1(input, length) bytes, then prefer
+ * convert_latin1_to_utf8.
+ *
  * @param input         the Latin1 string to convert
  * @param length        the length of the string in bytes
  * @param utf8_output  	the pointer to buffer that can hold conversion result
@@ -1098,6 +1187,23 @@ simdutf_warn_unused size_t convert_latin1_to_utf8(const char * input, size_t len
  * @return the number of written char; 0 if conversion is not possible
  */
 simdutf_warn_unused size_t convert_latin1_to_utf8_safe(const char * input, size_t length, char* utf8_output, size_t utf8_len) noexcept;
+
+/**
+ * Convert a Latin1 string into a size-limited UTF-8 buffer and report how much
+ * input was consumed and output was written.
+ *
+ * We write as many complete characters as possible. The returned error is
+ * SUCCESS if all input was consumed, or OUTPUT_BUFFER_TOO_SMALL otherwise.
+ *
+ * @param input         the Latin1 string to convert
+ * @param length        the length of the string in bytes
+ * @param utf8_output   the pointer to the output buffer
+ * @param utf8_len      the maximum output length
+ * @return a full_result with error, input_count and output_count
+ */
+simdutf_warn_unused full_result convert_latin1_to_utf8_safe_with_details(
+    const char *input, size_t length, char *utf8_output,
+    size_t utf8_len) noexcept;
 
 /**
  * Using native endianness, convert a Latin1 string into a UTF-16 string.
@@ -1243,6 +1349,11 @@ simdutf_warn_unused size_t convert_utf16_to_utf8(const char16_t *input,
  *
  * This function is not BOM-aware.
  *
+ * Using convert_utf16_to_utf8_safe instead of convert_utf16_to_utf8 comes with
+ * a significant penalty in some cases, being up to three times slower,
+ * especially on short inputs. If you have allocated the output buffer so that
+ * it contains utf8_length_from_utf16(input, length) bytes, then prefer
+ * convert_utf16_to_utf8.
  *
  * @param input         the UTF-16 string to convert
  * @param length        the length of the string in 16-bit code units (char16_t)
@@ -1253,6 +1364,63 @@ simdutf_warn_unused size_t convert_utf16_to_utf8(const char16_t *input,
 simdutf_warn_unused size_t
 convert_utf16_to_utf8_safe(const char16_t *input, size_t length, char *utf8_output,
                             size_t utf8_len) noexcept;
+
+/**
+ * Convert a possibly broken UTF-16 string into a size-limited UTF-8 buffer and
+ * report how much input was consumed and output was written.
+ *
+ * We write as many complete characters as possible while validating the input.
+ * The returned error is SUCCESS if all input was consumed,
+ * OUTPUT_BUFFER_TOO_SMALL if the next character does not fit, or SURROGATE if
+ * an unpaired surrogate was found.
+ *
+ * @param input         the UTF-16 string to convert
+ * @param length        the length in 16-bit code units
+ * @param utf8_output   the pointer to the output buffer
+ * @param utf8_len      the maximum output length
+ * @return a full_result with error, input_count and output_count
+ */
+simdutf_warn_unused full_result convert_utf16_to_utf8_safe_with_details(
+    const char16_t *input, size_t length, char *utf8_output,
+    size_t utf8_len) noexcept;
+
+/**
+ * Using native endianness, convert possibly broken UTF-16 string into UTF-8
+ * string, replacing unpaired surrogates with the Unicode replacement character
+ * U+FFFD.
+ *
+ * This function always succeeds: unpaired surrogates are replaced with U+FFFD
+ * (3 bytes in UTF-8: 0xEF 0xBF 0xBD).
+ *
+ * This function is not BOM-aware.
+ *
+ * @param input         the UTF-16 string to convert
+ * @param length        the length of the string in 2-byte code units (char16_t)
+ * @param utf8_buffer   the pointer to buffer that can hold conversion result
+ * @return number of written code units
+ */
+simdutf_warn_unused size_t convert_utf16_to_utf8_with_replacement(
+    const char16_t *input, size_t length, char *utf8_buffer) noexcept;
+
+/**
+ * Convert a possibly broken UTF-16 string into a size-limited UTF-8 buffer,
+ * replacing unpaired surrogates with U+FFFD and reporting how much input was
+ * consumed and output was written.
+ *
+ * We write as many complete characters as possible. The returned error is
+ * SUCCESS if all input was consumed, or OUTPUT_BUFFER_TOO_SMALL if the next
+ * character or replacement does not fit.
+ *
+ * @param input         the UTF-16 string to convert
+ * @param length        the length in 16-bit code units
+ * @param utf8_output   the pointer to the output buffer
+ * @param utf8_len      the maximum output length
+ * @return a full_result with error, input_count and output_count
+ */
+simdutf_warn_unused full_result
+convert_utf16_to_utf8_with_replacement_safe(const char16_t *input,
+                                            size_t length, char *utf8_output,
+                                            size_t utf8_len) noexcept;
 
 /**
  * Using native endianness, convert possibly broken UTF-16 string into Latin1 string.
@@ -1319,6 +1487,23 @@ simdutf_warn_unused size_t convert_utf16be_to_latin1(const char16_t * input, siz
 simdutf_warn_unused size_t convert_utf16le_to_utf8(const char16_t * input, size_t length, char* utf8_buffer) noexcept;
 
 /**
+ * Convert possibly broken UTF-16LE string into UTF-8 string, replacing
+ * unpaired surrogates with the Unicode replacement character U+FFFD.
+ *
+ * This function always succeeds: unpaired surrogates are replaced with U+FFFD
+ * (3 bytes in UTF-8: 0xEF 0xBF 0xBD).
+ *
+ * This function is not BOM-aware.
+ *
+ * @param input         the UTF-16LE string to convert
+ * @param length        the length of the string in 2-byte code units (char16_t)
+ * @param utf8_buffer   the pointer to buffer that can hold conversion result
+ * @return number of written code units
+ */
+simdutf_warn_unused size_t convert_utf16le_to_utf8_with_replacement(
+    const char16_t *input, size_t length, char *utf8_buffer) noexcept;
+
+/**
  * Convert possibly broken UTF-16BE string into UTF-8 string.
  *
  * During the conversion also validation of the input string is done.
@@ -1332,6 +1517,23 @@ simdutf_warn_unused size_t convert_utf16le_to_utf8(const char16_t * input, size_
  * @return number of written code units; 0 if input is not a valid UTF-16LE string
  */
 simdutf_warn_unused size_t convert_utf16be_to_utf8(const char16_t * input, size_t length, char* utf8_buffer) noexcept;
+
+/**
+ * Convert possibly broken UTF-16BE string into UTF-8 string, replacing
+ * unpaired surrogates with the Unicode replacement character U+FFFD.
+ *
+ * This function always succeeds: unpaired surrogates are replaced with U+FFFD
+ * (3 bytes in UTF-8: 0xEF 0xBF 0xBD).
+ *
+ * This function is not BOM-aware.
+ *
+ * @param input         the UTF-16BE string to convert
+ * @param length        the length of the string in 2-byte code units (char16_t)
+ * @param utf8_buffer   the pointer to buffer that can hold conversion result
+ * @return number of written code units
+ */
+simdutf_warn_unused size_t convert_utf16be_to_utf8_with_replacement(
+    const char16_t *input, size_t length, char *utf8_buffer) noexcept;
 
 
 /**
@@ -1611,7 +1813,7 @@ We have several transcoding functions that return a `simdutf::result` struct ins
  * @param input         the UTF-8 string to convert
  * @param length        the length of the string in bytes
  * @param latin1_output  the pointer to buffer that can hold conversion result
- * @return a result pair struct (of type simdutf::result containing the two fields error and count) with an error code and either position of the error (in the input in code units) if any, or the number of code units validated if successful.
+ * @return a result pair struct (of type simdutf::result containing the two fields error and count) with an error code and either position of the error (in the input in code units) if any, or the number of bytes written if successful.
  */
 simdutf_warn_unused result convert_utf8_to_latin1_with_errors(const char * input, size_t length, char* latin1_output) noexcept;
 
@@ -1894,6 +2096,48 @@ void change_endianness_utf16(const char16_t * input, size_t length, char16_t * o
 
 ```
 
+
+
+
+
+If, instead of failing on invalid input, you would rather replace unpaired surrogates with the Unicode replacement character (`U+FFFD`), you can use the `_with_replacement` conversions before sizing the output with the corresponding `_with_replacement` length function. These functions always succeed. For example, to go from UTF-16 to UTF-8 while replacing any unpaired surrogates:
+
+```cpp
+  // this UTF-16 string contains an unpaired surrogate (U+D800)
+  const char16_t source[] = u"A \xd800 B";
+  size_t length = 5;
+  // The length function always returns the correct byte count and sets the
+  // error field to SURROGATE when a surrogate (matched or not) is present.
+  simdutf::result res = simdutf::utf8_length_from_utf16_with_replacement(source, length);
+  std::unique_ptr<char[]> utf8{new char[res.count]};
+  // The conversion function replaces the unpaired surrogate with U+FFFD and
+  // always succeeds.
+  size_t written = simdutf::convert_utf16_to_utf8_with_replacement(
+      source, length, utf8.get());
+  if(res.error == simdutf::error_code::SURROGATE) {
+    std::cerr << "an unpaired surrogate was replaced with U+FFFD" << std::endl;
+  }
+```
+
+Ill-formed UTF-8 is handled the same way, one maximal subpart at a time (the Unicode / WHATWG rule). Each subpart becomes a single U+FFFD, so the UTF-16 output is never longer than the input: `length` char16_t is always enough. The length does not depend on endianness. The length result records the byte offset of up to 16 ill-formed subsequences. Passing it to the conversion uses those offsets instead of locating the same subsequences again. `convert_utf8_to_utf16le_with_replacement` and `convert_utf8_to_utf16be_with_replacement` select the endianness explicitly.
+
+```cpp
+  const char source[] = {'c', 'a', 'f', '\xff'};
+  size_t length = 4;
+  simdutf::utf8_to_utf16_result res =
+      simdutf::utf16_length_from_utf8_with_replacement(source, length);
+  std::unique_ptr<char16_t[]> utf16{new char16_t[res.count]};
+  size_t written = simdutf::convert_utf8_to_utf16_with_replacement(
+      source, length, utf16.get(), res);
+  if (res.error != simdutf::error_code::SUCCESS) {
+    std::cerr << "invalid UTF-8 was replaced with U+FFFD" << std::endl;
+  }
+  // written == res.count. res.error is HEADER_BITS for this input.
+  // res.error_count is 1 and res.error_offset[0] is 3.
+```
+
+When the UTF-8 is known to be valid, `utf16_length_from_utf8` and `convert_utf8_to_utf16` remain the right functions. The replacement length pass validates the whole input, which is extra work on valid non-ASCII text.
+
 ## Unicode normalization
 
 Unicode often lets the same text be written in more than one way: the character "é" may be a single code point (U+00E9), or the letter "e" followed by a combining acute accent (U+0065 U+0301). The two are visually identical but compare differently byte for byte. Normalization rewrites text into one of four canonical forms so that equivalent strings become identical:
@@ -1965,6 +2209,13 @@ const char *find_first_stable_utf8_FORM(const char *input, size_t length);
 These functions return pointers to the first and last "stable" code points in a string under a given normalization form. When two normalized strings are concatenated, it is guaranteed that normalization is preserved if the second string starts with a stable code point. Thus, using either function will find the boundary at which concatenation is okay.
 
 If a stable code point could not be found in either direction, these functions return a pointer to the end of the string. The corresponding UTF-16 functions (`find_last_stable_utf16le_FORM`, `find_last_stable_utf16be_FORM`, etc.) are available like normal.
+
+## Cost of the safe conversion functions
+
+The `_safe` conversion variants (`convert_latin1_to_utf8_safe` and `convert_utf16_to_utf8_safe`) never write past the output capacity you give them. The corresponding `_safe_with_details` variants additionally return the number of input code units consumed and output bytes written. Because these functions cannot assume that there is enough output buffer space, they cannot proceed in the most efficient manner. For example, they may be forced to split the work into chunks. If the inputs span megabytes, this overhead is negligible. Unfortunately, for small inputs, it can be significant. For example, the `convert_utf16_to_utf8_safe` function is up to 3 times slower than `convert_utf16_to_utf8` on ASCII inputs of a few hundred code units in some tests. For optimal performance, you should allocate at least as much memory as the `utf8_length_from_latin1` or `utf8_length_from_utf16` functions indicate and directly call the `convert_latin1_to_utf8` and `convert_utf16_to_utf8` functions, especially if you expect to have short inputs.
+
+The base64 decoding functions have their own safe variant, `base64_to_binary_safe`, which takes the output capacity as an in-out parameter. It does not need to split the work into chunks: it determines in a single step how much of the input fits in the output buffer, decodes that part with the fast function, and leaves only the remainder to a scalar decoder. Its overhead is therefore normally negligible, and we measure it to be as fast as `base64_to_binary` on clean base64 inputs at all sizes. The exception is base64 containing ASCII whitespace, because whitespace breaks the relationship between the input length and the output length: a short input of a few dozen characters with 5% whitespace can be nearly 3 times slower, although the difference largely disappears for inputs spanning a kilobyte or more. The `atomic_base64_to_binary_safe` function is more expensive: it decodes into a small temporary buffer and then copies the result to the output with relaxed atomic writes, so that other threads never observe partially written data. Every output byte is thus written twice, and this cost does not go away with larger inputs: we measure it to be 1.5 to 1.8 times slower than `base64_to_binary` on inputs of a kilobyte or more, including inputs spanning megabytes. You should only use it when the output buffer might be accessed concurrently.
+
 
 ## Base64
 
@@ -2534,6 +2785,10 @@ simdutf_warn_unused result base64_to_binary(const char16_t * input, size_t lengt
  *
  * https://tc39.es/proposal-arraybuffer-base64/spec/#sec-frombase64
  *
+ * The base64_to_binary_safe function has negligible overhead compared with
+ * base64_to_binary in the absence of ignorable characters; however, on short
+ * inputs containing ignorable characters, it can be up to three times slower.
+ *
  * @param input         the base64 string to process, in ASCII stored as 8-bit
  * or 16-bit units
  * @param length        the length of the string in 8-bit or 16-bit units.
@@ -3064,12 +3319,23 @@ When building without the C++ standard library (`SIMDUTF_NO_LIBCXX=1`), static i
 
 *Further reading*: [Static Initialization Order Fiasco](https://en.cppreference.com/cpp/language/siof)
 
+## ABI compatibility
+
+If you link against a prebuilt simdutf library (e.g., a shared library provided by a Linux distribution), your code and the library must be compiled with consistent settings. Otherwise, your code may compile but fail to link with undefined symbols. In particular:
+
+- **C++ standard.** Ensure that your code is compiled with the same C++ standard as the library. The CMake option `SIMDUTF_CXX_STANDARD` sets the standard used to compile the library (e.g., `cmake -B build -DSIMDUTF_CXX_STANDARD=20`).
+- **C++ standard library.** Use the same C++ standard library (e.g., libstdc++ or libc++) for your code and for simdutf.
+- **Feature macros.** The headers enable all features by default (`SIMDUTF_FEATURE_UTF8`, `SIMDUTF_FEATURE_BASE64`, and so forth). If the library was compiled with some features disabled, you must define the same macros to the same values when compiling your code.
+- **Windows DLLs.** When using simdutf as a DLL, your code must be compiled with `SIMDUTF_USING_WINDOWS_DYNAMIC_LIBRARY=1`. CMake sets this for you when you link against the `simdutf` target.
+
 ## Thread safety
 
 We built simdutf with thread safety in mind. The simdutf library is single-threaded throughout. The CPU detection, which runs the first time parsing is attempted and switches to the fastest parser for your CPU, is transparent and thread-safe. Our runtime dispatching is based on global objects that are instantiated on first use and may be discarded at the end of the main thread. If you have multiple threads running and some threads use the library while the main thread is cleaning up resources, you may encounter issues. If you expect such problems, you may consider using [std::quick_exit](https://en.cppreference.com/w/cpp/utility/program/quick_exit).
 
 ## References
 
+* Daniel Lemire, [Fast Forgiving Base64 Decoding with SIMD Instructions](https://doi.org/10.1145/3859286), ACM Transactions on Architecture and Code Optimization, 2026.
+* Robert Clausecker, Daniel Lemire, [Fixing ill-formed UTF-16 strings with SIMD instructions](https://arxiv.org/abs/2601.06349),  Software: Practice and Experience to appear, 2026.
 * Robert Clausecker, Daniel Lemire, [Transcoding Unicode Characters with AVX-512 Instructions](https://arxiv.org/abs/2212.05098),  Software: Practice and Experience 53 (12), 2023.
 * Daniel Lemire, Wojciech Muła,  [Transcoding Billions of Unicode Characters per Second with SIMD Instructions](https://arxiv.org/abs/2109.10433), Software: Practice and Experience 52 (2), 2022.
 * John Keiser, Daniel Lemire, [Validating UTF-8 In Less Than One Instruction Per Byte](https://arxiv.org/abs/2010.03090), Software: Practice and Experience 51 (5), 2021.

@@ -75,6 +75,20 @@
   #define SIMDUTF_FEATURE_NFKC SIMDUTF_FEATURE_NORMALIZATION
 #endif
 
+/// helpers placed in namespace detail are not a part of the public API
+namespace simdutf {
+namespace detail {
+namespace {
+// this is to avoid including <algorithm> just for min
+constexpr std::size_t min(std::size_t a, std::size_t b) {
+  return a < b ? a : b;
+}
+template <typename T, typename U>
+constexpr std::size_t min(const T &a, const U &b) = delete;
+} // namespace
+} // namespace detail
+} // namespace simdutf
+
 #if SIMDUTF_CPLUSPLUS23
   #include <simdutf/constexpr_ptr.h>
 #endif
@@ -125,6 +139,42 @@ concept output_span_of_byte_like = requires(T &t) {
   { *t.data() } noexcept -> is_byte_like;
   { *t.data() } noexcept -> is_mutable;
 };
+
+  #if SIMDUTF_CPLUSPLUS23
+// Give the scalar base64 code a char copy of a non-char span (constexpr only).
+template <typename F> constexpr auto with_char_input(const auto &input, F &&f) {
+  using T = std::remove_cvref_t<decltype(*input.data())>;
+  if constexpr (std::is_same_v<T, char>) {
+    return f(input.data());
+  } else {
+    char *copy = new char[input.size()];
+    for (std::size_t i = 0; i < input.size(); i++) {
+      copy[i] = static_cast<char>(input.data()[i]);
+    }
+    auto r = f(static_cast<const char *>(copy));
+    delete[] copy;
+    return r;
+  }
+}
+
+// Copy back only the written(r) bytes, leaving the rest of the output alone.
+template <typename F, typename W>
+constexpr auto with_char_output(auto &&output, F &&f, W &&written) {
+  using T = std::remove_cvref_t<decltype(*output.data())>;
+  if constexpr (std::is_same_v<T, char>) {
+    return f(output.data());
+  } else {
+    char *copy = new char[output.size()];
+    auto r = f(copy);
+    const std::size_t n = written(r);
+    for (std::size_t i = 0; i < n; i++) {
+      output.data()[i] = static_cast<T>(copy[i]);
+    }
+    delete[] copy;
+    return r;
+  }
+}
+  #endif // SIMDUTF_CPLUSPLUS23
 
 /**
  * a pointer like object, when indexed, results in a byte like result.
@@ -188,6 +238,7 @@ concept indexes_into_uint32 = requires(InputPtr p) {
 #include <simdutf/scalar/utf8_to_latin1/utf8_to_latin1.h>
 #include <simdutf/scalar/utf8_to_latin1/valid_utf8_to_latin1.h>
 #include <simdutf/scalar/utf8_to_utf16/utf8_to_utf16.h>
+#include <simdutf/scalar/utf8_to_utf16/utf8_to_utf16_with_replacement.h>
 #include <simdutf/scalar/utf8_to_utf16/valid_utf8_to_utf16.h>
 #include <simdutf/scalar/utf8_to_utf32/utf8_to_utf32.h>
 #include <simdutf/scalar/utf8_to_utf32/valid_utf8_to_utf32.h>
@@ -317,6 +368,45 @@ validate_utf8_with_errors(
     #endif
   {
     return validate_utf8_with_errors(
+        reinterpret_cast<const char *>(input.data()), input.size());
+  }
+}
+  #endif // SIMDUTF_SPAN
+#endif   // SIMDUTF_FEATURE_UTF8
+
+#if SIMDUTF_FEATURE_UTF8
+/**
+ * Validate the UTF-8 string and stop on error, while counting the number of
+ * continuation bytes and of four-byte sequences in the valid prefix.
+ *
+ * Overridden by each implementation.
+ *
+ * These two counts are enough to derive, without a second pass over the input,
+ * both the number of code points (input_count - continuation_count) and the
+ * number of UTF-16 code units (input_count - continuation_count +
+ * four_byte_count) of the valid prefix. The utf32_length() and utf16_length()
+ * helpers return them.
+ *
+ * @param buf the UTF-8 string to validate.
+ * @param len the length of the string in bytes.
+ * @return a utf8_result struct with an error code, the number of bytes in the
+ * valid prefix (input_count), and the counts of continuation bytes and of
+ * four-byte sequences within it.
+ */
+simdutf_warn_unused utf8_result validate_utf8_with_counts(const char *buf,
+                                                          size_t len) noexcept;
+  #if SIMDUTF_SPAN
+simdutf_really_inline simdutf_constexpr23 simdutf_warn_unused utf8_result
+validate_utf8_with_counts(
+    const detail::input_span_of_byte_like auto &input) noexcept {
+    #if SIMDUTF_CPLUSPLUS23
+  if consteval {
+    return scalar::utf8::validate_with_counts(
+        detail::constexpr_cast_ptr<uint8_t>(input.data()), input.size());
+  } else
+    #endif
+  {
+    return validate_utf8_with_counts(
         reinterpret_cast<const char *>(input.data()), input.size());
   }
 }
@@ -868,6 +958,12 @@ convert_latin1_to_utf8(
  *
  * We write as many characters as possible.
  *
+ * Using convert_latin1_to_utf8_safe instead of convert_latin1_to_utf8 comes
+ * with a significant penalty in some cases, being up to four times slower,
+ * especially on short inputs. If you have allocated the output buffer so that
+ * it contains utf8_length_from_latin1(input, length) bytes, then prefer
+ * convert_latin1_to_utf8.
+ *
  * @param input         the Latin1 string to convert
  * @param length        the length of the string in bytes
  * @param utf8_output  	the pointer to buffer that can hold conversion result
@@ -896,6 +992,41 @@ convert_latin1_to_utf8_safe(
     #endif
   {
     return convert_latin1_to_utf8_safe(
+        reinterpret_cast<const char *>(input.data()), input.size(),
+        reinterpret_cast<char *>(utf8_output.data()), utf8_output.size());
+  }
+}
+  #endif // SIMDUTF_SPAN
+
+/**
+ * Convert a Latin1 string into a size-limited UTF-8 buffer and report how much
+ * input was consumed and output was written.
+ *
+ * We write as many complete characters as possible. The returned error is
+ * SUCCESS if all input was consumed, or OUTPUT_BUFFER_TOO_SMALL otherwise.
+ *
+ * @param input         the Latin1 string to convert
+ * @param length        the length of the string in bytes
+ * @param utf8_output   the pointer to the output buffer
+ * @param utf8_len      the maximum output length
+ * @return a full_result with error, input_count and output_count
+ */
+simdutf_warn_unused full_result convert_latin1_to_utf8_safe_with_details(
+    const char *input, size_t length, char *utf8_output,
+    size_t utf8_len) noexcept;
+  #if SIMDUTF_SPAN
+simdutf_really_inline simdutf_warn_unused simdutf_constexpr23 full_result
+convert_latin1_to_utf8_safe_with_details(
+    const detail::input_span_of_byte_like auto &input,
+    detail::output_span_of_byte_like auto &&utf8_output) noexcept {
+    #if SIMDUTF_CPLUSPLUS23
+  if consteval {
+    return scalar::latin1_to_utf8::convert_safe_with_details_constexpr(
+        input.data(), input.size(), utf8_output.data(), utf8_output.size());
+  } else
+    #endif
+  {
+    return convert_latin1_to_utf8_safe_with_details(
         reinterpret_cast<const char *>(input.data()), input.size(),
         reinterpret_cast<char *>(utf8_output.data()), utf8_output.size());
   }
@@ -1277,7 +1408,7 @@ convert_utf8_to_utf16be(const detail::input_span_of_byte_like auto &utf8_input,
  * @param latin1_output  the pointer to buffer that can hold conversion result
  * @return a result pair struct (of type simdutf::result containing the two
  * fields error and count) with an error code and either position of the error
- * (in the input in code units) if any, or the number of code units validated if
+ * (in the input in code units) if any, or the number of bytes written if
  * successful.
  */
 simdutf_warn_unused result convert_utf8_to_latin1_with_errors(
@@ -1405,6 +1536,242 @@ convert_utf8_to_utf16be_with_errors(
     return convert_utf8_to_utf16be_with_errors(
         reinterpret_cast<const char *>(utf8_input.data()), utf8_input.size(),
         utf16_output.data());
+  }
+}
+  #endif // SIMDUTF_SPAN
+
+/**
+ * Convert a possibly ill-formed UTF-8 string into a UTF-16 string (native
+ * endianness), replacing each ill-formed subsequence with U+FFFD.
+ *
+ * Substitution follows Unicode maximal subparts (the WHATWG rule): each
+ * maximal subpart of an ill-formed sequence becomes one U+FFFD code unit.
+ * The function always succeeds. The output buffer must hold
+ * utf16_length_from_utf8_with_replacement(...).count char16_t. A buffer of
+ * `length` char16_t is always large enough. Pass that result to the overload
+ * that takes it, so the recorded error locations are not discovered again.
+ *
+ * This function is not BOM-aware.
+ *
+ * @param input         the UTF-8 string to convert
+ * @param length        the length of the string in bytes
+ * @param utf16_output  the pointer to buffer that can hold the conversion
+ * result
+ * @return the number of written char16_t
+ */
+simdutf_warn_unused size_t convert_utf8_to_utf16_with_replacement(
+    const char *input, size_t length, char16_t *utf16_output) noexcept;
+  #if SIMDUTF_SPAN
+simdutf_really_inline simdutf_warn_unused simdutf_constexpr23 size_t
+convert_utf8_to_utf16_with_replacement(
+    const detail::input_span_of_byte_like auto &utf8_input,
+    std::span<char16_t> utf16_output) noexcept {
+    #if SIMDUTF_CPLUSPLUS23
+  if consteval {
+    return scalar::utf8_to_utf16::convert_with_replacement<endianness::NATIVE>(
+        utf8_input.data(), utf8_input.size(), utf16_output.data());
+  } else
+    #endif
+  {
+    return convert_utf8_to_utf16_with_replacement(
+        reinterpret_cast<const char *>(utf8_input.data()), utf8_input.size(),
+        utf16_output.data());
+  }
+}
+  #endif // SIMDUTF_SPAN
+
+/**
+ * Convert a possibly ill-formed UTF-8 string into a UTF-16 string (native
+ * endianness), replacing each ill-formed subsequence with U+FFFD, using error
+ * locations already computed for this same input.
+ *
+ * locations must be the value returned by
+ * utf16_length_from_utf8_with_replacement for these bytes. When
+ * locations.more_errors is false, every ill-formed subsequence is in
+ * locations.error_offset and the gaps are valid UTF-8. When it is true, the
+ * input has further ill-formed subsequences, and the tail past the stored
+ * locations is scanned during conversion. The function always succeeds.
+ *
+ * @param input         the UTF-8 string to convert
+ * @param length        the length of the string in bytes
+ * @param utf16_output  the pointer to buffer that can hold the conversion
+ * result
+ * @param locations     result of utf16_length_from_utf8_with_replacement
+ * @return the number of written char16_t, equal to locations.count when
+ * locations describes this input
+ */
+simdutf_warn_unused size_t convert_utf8_to_utf16_with_replacement(
+    const char *input, size_t length, char16_t *utf16_output,
+    const utf8_to_utf16_result &locations) noexcept;
+  #if SIMDUTF_SPAN
+simdutf_really_inline simdutf_warn_unused simdutf_constexpr23 size_t
+convert_utf8_to_utf16_with_replacement(
+    const detail::input_span_of_byte_like auto &utf8_input,
+    std::span<char16_t> utf16_output,
+    const utf8_to_utf16_result &locations) noexcept {
+    #if SIMDUTF_CPLUSPLUS23
+  if consteval {
+    (void)locations;
+    return scalar::utf8_to_utf16::convert_with_replacement<endianness::NATIVE>(
+        utf8_input.data(), utf8_input.size(), utf16_output.data());
+  } else
+    #endif
+  {
+    return convert_utf8_to_utf16_with_replacement(
+        reinterpret_cast<const char *>(utf8_input.data()), utf8_input.size(),
+        utf16_output.data(), locations);
+  }
+}
+  #endif // SIMDUTF_SPAN
+
+/**
+ * Convert a possibly ill-formed UTF-8 string into a UTF-16LE string, replacing
+ * each ill-formed subsequence with U+FFFD.
+ *
+ * Substitution follows Unicode maximal subparts (the WHATWG rule): each
+ * maximal subpart of an ill-formed sequence becomes one U+FFFD code unit.
+ * The function always succeeds. The output buffer must hold
+ * utf16_length_from_utf8_with_replacement(...).count char16_t. A buffer of
+ * `length` char16_t is always large enough. Pass that result to the overload
+ * that takes it, so the recorded error locations are not discovered again.
+ *
+ * This function is not BOM-aware.
+ *
+ * @param input         the UTF-8 string to convert
+ * @param length        the length of the string in bytes
+ * @param utf16_output  the pointer to buffer that can hold the conversion
+ * result
+ * @return the number of written char16_t
+ */
+simdutf_warn_unused size_t convert_utf8_to_utf16le_with_replacement(
+    const char *input, size_t length, char16_t *utf16_output) noexcept;
+  #if SIMDUTF_SPAN
+simdutf_really_inline simdutf_warn_unused simdutf_constexpr23 size_t
+convert_utf8_to_utf16le_with_replacement(
+    const detail::input_span_of_byte_like auto &utf8_input,
+    std::span<char16_t> utf16_output) noexcept {
+    #if SIMDUTF_CPLUSPLUS23
+  if consteval {
+    return scalar::utf8_to_utf16::convert_with_replacement<endianness::LITTLE>(
+        utf8_input.data(), utf8_input.size(), utf16_output.data());
+  } else
+    #endif
+  {
+    return convert_utf8_to_utf16le_with_replacement(
+        reinterpret_cast<const char *>(utf8_input.data()), utf8_input.size(),
+        utf16_output.data());
+  }
+}
+  #endif // SIMDUTF_SPAN
+
+/**
+ * Convert a possibly ill-formed UTF-8 string into a UTF-16LE string, using
+ * error locations already computed for this same input. See
+ * convert_utf8_to_utf16_with_replacement.
+ *
+ * @param input         the UTF-8 string to convert
+ * @param length        the length of the string in bytes
+ * @param utf16_output  the pointer to buffer that can hold the conversion
+ * result
+ * @param locations     result of utf16_length_from_utf8_with_replacement
+ * @return the number of written char16_t
+ */
+simdutf_warn_unused size_t convert_utf8_to_utf16le_with_replacement(
+    const char *input, size_t length, char16_t *utf16_output,
+    const utf8_to_utf16_result &locations) noexcept;
+  #if SIMDUTF_SPAN
+simdutf_really_inline simdutf_warn_unused simdutf_constexpr23 size_t
+convert_utf8_to_utf16le_with_replacement(
+    const detail::input_span_of_byte_like auto &utf8_input,
+    std::span<char16_t> utf16_output,
+    const utf8_to_utf16_result &locations) noexcept {
+    #if SIMDUTF_CPLUSPLUS23
+  if consteval {
+    (void)locations;
+    return scalar::utf8_to_utf16::convert_with_replacement<endianness::LITTLE>(
+        utf8_input.data(), utf8_input.size(), utf16_output.data());
+  } else
+    #endif
+  {
+    return convert_utf8_to_utf16le_with_replacement(
+        reinterpret_cast<const char *>(utf8_input.data()), utf8_input.size(),
+        utf16_output.data(), locations);
+  }
+}
+  #endif // SIMDUTF_SPAN
+
+/**
+ * Convert a possibly ill-formed UTF-8 string into a UTF-16BE string, replacing
+ * each ill-formed subsequence with U+FFFD.
+ *
+ * Substitution follows Unicode maximal subparts (the WHATWG rule): each
+ * maximal subpart of an ill-formed sequence becomes one U+FFFD code unit.
+ * The function always succeeds. The output buffer must hold
+ * utf16_length_from_utf8_with_replacement(...).count char16_t. A buffer of
+ * `length` char16_t is always large enough. Pass that result to the overload
+ * that takes it, so the recorded error locations are not discovered again.
+ *
+ * This function is not BOM-aware.
+ *
+ * @param input         the UTF-8 string to convert
+ * @param length        the length of the string in bytes
+ * @param utf16_output  the pointer to buffer that can hold the conversion
+ * result
+ * @return the number of written char16_t
+ */
+simdutf_warn_unused size_t convert_utf8_to_utf16be_with_replacement(
+    const char *input, size_t length, char16_t *utf16_output) noexcept;
+  #if SIMDUTF_SPAN
+simdutf_really_inline simdutf_warn_unused simdutf_constexpr23 size_t
+convert_utf8_to_utf16be_with_replacement(
+    const detail::input_span_of_byte_like auto &utf8_input,
+    std::span<char16_t> utf16_output) noexcept {
+    #if SIMDUTF_CPLUSPLUS23
+  if consteval {
+    return scalar::utf8_to_utf16::convert_with_replacement<endianness::BIG>(
+        utf8_input.data(), utf8_input.size(), utf16_output.data());
+  } else
+    #endif
+  {
+    return convert_utf8_to_utf16be_with_replacement(
+        reinterpret_cast<const char *>(utf8_input.data()), utf8_input.size(),
+        utf16_output.data());
+  }
+}
+  #endif // SIMDUTF_SPAN
+
+/**
+ * Convert a possibly ill-formed UTF-8 string into a UTF-16BE string, using
+ * error locations already computed for this same input. See
+ * convert_utf8_to_utf16_with_replacement.
+ *
+ * @param input         the UTF-8 string to convert
+ * @param length        the length of the string in bytes
+ * @param utf16_output  the pointer to buffer that can hold the conversion
+ * result
+ * @param locations     result of utf16_length_from_utf8_with_replacement
+ * @return the number of written char16_t
+ */
+simdutf_warn_unused size_t convert_utf8_to_utf16be_with_replacement(
+    const char *input, size_t length, char16_t *utf16_output,
+    const utf8_to_utf16_result &locations) noexcept;
+  #if SIMDUTF_SPAN
+simdutf_really_inline simdutf_warn_unused simdutf_constexpr23 size_t
+convert_utf8_to_utf16be_with_replacement(
+    const detail::input_span_of_byte_like auto &utf8_input,
+    std::span<char16_t> utf16_output,
+    const utf8_to_utf16_result &locations) noexcept {
+    #if SIMDUTF_CPLUSPLUS23
+  if consteval {
+    (void)locations;
+    return scalar::utf8_to_utf16::convert_with_replacement<endianness::BIG>(
+        utf8_input.data(), utf8_input.size(), utf16_output.data());
+  } else
+    #endif
+  {
+    return convert_utf8_to_utf16be_with_replacement(
+        reinterpret_cast<const char *>(utf8_input.data()), utf8_input.size(),
+        utf16_output.data(), locations);
   }
 }
   #endif // SIMDUTF_SPAN
@@ -1684,7 +2051,10 @@ utf8_length_from_latin1(
  * format.
  *
  * This function does not validate the input. It is acceptable to pass invalid
- * UTF-8 strings but in such cases the result is implementation defined.
+ * UTF-8 strings. The result is then implementation defined, but it remains a
+ * safe buffer size: convert_utf8_to_latin1 and
+ * convert_utf8_to_latin1_with_errors never write more bytes than this
+ * function returns, even when they reject the input.
  *
  * This function is not BOM-aware.
  *
@@ -1719,7 +2089,13 @@ latin1_length_from_utf8(
  * in UTF-16LE format.
  *
  * This function does not validate the input. It is acceptable to pass invalid
- * UTF-8 strings but in such cases the result is implementation defined.
+ * UTF-8 strings. The result is then implementation defined, but it remains a
+ * safe buffer size: convert_utf8_to_utf16, convert_utf8_to_utf16le,
+ * convert_utf8_to_utf16be and their _with_errors variants never write more
+ * char16_t than this function returns, even when they reject the input. To
+ * transcode invalid input instead of rejecting it, use
+ * utf16_length_from_utf8_with_replacement and
+ * convert_utf8_to_utf16_with_replacement.
  *
  * This function is not BOM-aware.
  *
@@ -1747,6 +2123,57 @@ utf16_length_from_utf8(
   }
 }
   #endif // SIMDUTF_SPAN
+
+/**
+ * Compute the number of char16_t that this UTF-8 string requires in UTF-16
+ * when ill-formed subsequences are replaced by U+FFFD, and record where those
+ * subsequences are.
+ *
+ * Substitution follows Unicode maximal subparts (the WHATWG rule): each
+ * maximal subpart becomes one U+FFFD. count is always the number of char16_t
+ * that convert_utf8_to_utf16_with_replacement writes, and it is at most
+ * `length`. The count does not depend on endianness.
+ *
+ * error is SUCCESS when the input is valid UTF-8. Otherwise it is the error
+ * code of the first ill-formed sequence (HEADER_BITS, TOO_SHORT, TOO_LONG,
+ * OVERLONG, TOO_LARGE, or SURROGATE). count stays correct either way.
+ *
+ * error_offset holds the first error_count byte indexes, at most
+ * utf8_to_utf16_result::max_errors (16), counting from the start of input.
+ * more_errors is true when the input has further ill-formed subsequences.
+ * Pass the whole result to convert_utf8_to_utf16_with_replacement on these
+ * same bytes. A complete list (more_errors false) lets that conversion skip a
+ * second scan.
+ *
+ * When the input is known to be valid, utf16_length_from_utf8 is the faster
+ * length function: it only counts, whereas this one validates.
+ *
+ * This function is not BOM-aware.
+ *
+ * @param input         the UTF-8 string to process
+ * @param length        the length of the string in bytes
+ * @return a utf8_to_utf16_result
+ */
+simdutf_warn_unused utf8_to_utf16_result
+utf16_length_from_utf8_with_replacement(const char *input,
+                                        size_t length) noexcept;
+  #if SIMDUTF_SPAN
+simdutf_really_inline
+    simdutf_warn_unused simdutf_constexpr23 utf8_to_utf16_result
+    utf16_length_from_utf8_with_replacement(
+        const detail::input_span_of_byte_like auto &utf8_input) noexcept {
+    #if SIMDUTF_CPLUSPLUS23
+  if consteval {
+    return scalar::utf8_to_utf16::utf16_length_from_utf8_with_replacement(
+        utf8_input.data(), utf8_input.size());
+  } else
+    #endif
+  {
+    return utf16_length_from_utf8_with_replacement(
+        reinterpret_cast<const char *>(utf8_input.data()), utf8_input.size());
+  }
+}
+  #endif // SIMDUTF_SPAN
 #endif   // SIMDUTF_FEATURE_UTF8 && SIMDUTF_FEATURE_UTF16
 
 #if SIMDUTF_FEATURE_UTF8 && SIMDUTF_FEATURE_UTF32
@@ -1757,7 +2184,10 @@ utf16_length_from_utf8(
  * This function is equivalent to count_utf8
  *
  * This function does not validate the input. It is acceptable to pass invalid
- * UTF-8 strings but in such cases the result is implementation defined.
+ * UTF-8 strings. The result is then implementation defined, but it remains a
+ * safe buffer size: convert_utf8_to_utf32 and convert_utf8_to_utf32_with_errors
+ * never write more char32_t than this function returns, even when they reject
+ * the input.
  *
  * This function is not BOM-aware.
  *
@@ -1836,6 +2266,11 @@ convert_utf16_to_utf8(
  *
  * This function is not BOM-aware.
  *
+ * Using convert_utf16_to_utf8_safe instead of convert_utf16_to_utf8 comes with
+ * a significant penalty in some cases, being up to three times slower,
+ * especially on short inputs. If you have allocated the output buffer so that
+ * it contains utf8_length_from_utf16(input, length) bytes, then prefer
+ * convert_utf16_to_utf8.
  *
  * @param input         the UTF-16 string to convert
  * @param length        the length of the string in 16-bit code units (char16_t)
@@ -1873,6 +2308,47 @@ convert_utf16_to_utf8_safe(
     #endif
   {
     return convert_utf16_to_utf8_safe(
+        utf16_input.data(), utf16_input.size(),
+        reinterpret_cast<char *>(utf8_output.data()), utf8_output.size());
+  }
+}
+  #endif // SIMDUTF_SPAN
+
+/**
+ * Convert a possibly broken UTF-16 string into a size-limited UTF-8 buffer and
+ * report how much input was consumed and output was written.
+ *
+ * We write as many complete characters as possible while validating the input.
+ * The returned error is SUCCESS if all input was consumed,
+ * OUTPUT_BUFFER_TOO_SMALL if the next character does not fit, or SURROGATE if
+ * an unpaired surrogate was found.
+ *
+ * @param input         the UTF-16 string to convert
+ * @param length        the length in 16-bit code units
+ * @param utf8_output   the pointer to the output buffer
+ * @param utf8_len      the maximum output length
+ * @return a full_result with error, input_count and output_count
+ */
+simdutf_warn_unused full_result convert_utf16_to_utf8_safe_with_details(
+    const char16_t *input, size_t length, char *utf8_output,
+    size_t utf8_len) noexcept;
+  #if SIMDUTF_SPAN
+simdutf_really_inline simdutf_warn_unused simdutf_constexpr23 full_result
+convert_utf16_to_utf8_safe_with_details(
+    std::span<const char16_t> utf16_input,
+    detail::output_span_of_byte_like auto &&utf8_output) noexcept {
+    #if SIMDUTF_CPLUSPLUS23
+  if consteval {
+    if (utf16_input.empty()) {
+      return full_result(error_code::SUCCESS, 0, 0);
+    }
+    return scalar::utf16_to_utf8::convert_with_errors<endianness::NATIVE, true>(
+        utf16_input.data(), utf16_input.size(), utf8_output.data(),
+        utf8_output.size());
+  } else
+    #endif
+  {
+    return convert_utf16_to_utf8_safe_with_details(
         utf16_input.data(), utf16_input.size(),
         reinterpret_cast<char *>(utf8_output.data()), utf8_output.size());
   }
@@ -2391,6 +2867,44 @@ convert_utf16_to_utf8_with_replacement(
     return convert_utf16_to_utf8_with_replacement(
         utf16_input.data(), utf16_input.size(),
         reinterpret_cast<char *>(utf8_output.data()));
+  }
+}
+  #endif // SIMDUTF_SPAN
+
+/**
+ * Convert a possibly broken UTF-16 string into a size-limited UTF-8 buffer,
+ * replacing unpaired surrogates with U+FFFD and reporting how much input was
+ * consumed and output was written.
+ *
+ * We write as many complete characters as possible. The returned error is
+ * SUCCESS if all input was consumed, or OUTPUT_BUFFER_TOO_SMALL if the next
+ * character or replacement does not fit.
+ *
+ * @param input         the UTF-16 string to convert
+ * @param length        the length in 16-bit code units
+ * @param utf8_output   the pointer to the output buffer
+ * @param utf8_len      the maximum output length
+ * @return a full_result with error, input_count and output_count
+ */
+simdutf_warn_unused full_result convert_utf16_to_utf8_with_replacement_safe(
+    const char16_t *input, size_t length, char *utf8_output,
+    size_t utf8_len) noexcept;
+  #if SIMDUTF_SPAN
+simdutf_really_inline simdutf_warn_unused simdutf_constexpr23 full_result
+convert_utf16_to_utf8_with_replacement_safe(
+    std::span<const char16_t> utf16_input,
+    detail::output_span_of_byte_like auto &&utf8_output) noexcept {
+    #if SIMDUTF_CPLUSPLUS23
+  if consteval {
+    return scalar::utf16_to_utf8::convert_with_replacement_safe<
+        endianness::NATIVE>(utf16_input.data(), utf16_input.size(),
+                            utf8_output.data(), utf8_output.size());
+  } else
+    #endif
+  {
+    return convert_utf16_to_utf8_with_replacement_safe(
+        utf16_input.data(), utf16_input.size(),
+        reinterpret_cast<char *>(utf8_output.data()), utf8_output.size());
   }
 }
   #endif // SIMDUTF_SPAN
@@ -2950,7 +3464,10 @@ convert_valid_utf16be_to_utf32(std::span<const char16_t> valid_utf16_input,
  * string would require in UTF-8 format.
  *
  * This function does not validate the input. It is acceptable to pass invalid
- * UTF-16 strings but in such cases the result is implementation defined.
+ * UTF-16 strings. The result is then implementation defined, but it remains a
+ * safe buffer size: convert_utf16_to_utf8 and convert_utf16_to_utf8_with_errors
+ * never write more bytes than this function returns, even when they reject
+ * the input.
  *
  * @param input         the UTF-16 string to convert
  * @param length        the length of the string in 2-byte code units (char16_t)
@@ -3016,7 +3533,10 @@ utf8_length_from_utf16_with_replacement(
  * format.
  *
  * This function does not validate the input. It is acceptable to pass invalid
- * UTF-16 strings but in such cases the result is implementation defined.
+ * UTF-16 strings. The result is then implementation defined, but it remains a
+ * safe buffer size: convert_utf16le_to_utf8 and
+ * convert_utf16le_to_utf8_with_errors never write more bytes than this function
+ * returns, even when they reject the input.
  *
  * @param input         the UTF-16LE string to convert
  * @param length        the length of the string in 2-byte code units (char16_t)
@@ -3045,7 +3565,10 @@ utf8_length_from_utf16le(std::span<const char16_t> valid_utf16_input) noexcept {
  * format.
  *
  * This function does not validate the input. It is acceptable to pass invalid
- * UTF-16 strings but in such cases the result is implementation defined.
+ * UTF-16 strings. The result is then implementation defined, but it remains a
+ * safe buffer size: convert_utf16be_to_utf8 and
+ * convert_utf16be_to_utf8_with_errors never write more bytes than this function
+ * returns, even when they reject the input.
  *
  * @param input         the UTF-16BE string to convert
  * @param length        the length of the string in 2-byte code units (char16_t)
@@ -4322,8 +4845,9 @@ binary_length_from_base64(
     const detail::input_span_of_byte_like auto &input) noexcept {
     #if SIMDUTF_CPLUSPLUS23
   if consteval {
-    return scalar::base64::binary_length_from_base64(input.data(),
-                                                     input.size());
+    return detail::with_char_input(input, [&](auto in) {
+      return scalar::base64::binary_length_from_base64(in, input.size());
+    });
   } else
     #endif
   {
@@ -4432,9 +4956,15 @@ base64_to_binary(
     last_chunk_handling_options last_chunk_options = loose) noexcept {
     #if SIMDUTF_CPLUSPLUS23
   if consteval {
-    return scalar::base64::base64_to_binary_details_impl(
-        input.data(), input.size(), binary_output.data(), options,
-        last_chunk_options);
+    return detail::with_char_input(input, [&](auto in) {
+      return detail::with_char_output(
+          binary_output,
+          [&](char *out) {
+            return scalar::base64::base64_to_binary_details_impl(
+                in, input.size(), out, options, last_chunk_options);
+          },
+          [](const full_result &r) { return r.output_count; });
+    });
   } else
     #endif
   {
@@ -4506,8 +5036,15 @@ binary_to_base64(const detail::input_span_of_byte_like auto &input,
                  base64_options options = base64_default) noexcept {
     #if SIMDUTF_CPLUSPLUS23
   if consteval {
-    return scalar::base64::tail_encode_base64(
-        binary_output.data(), input.data(), input.size(), options);
+    return detail::with_char_input(input, [&](const char *in) {
+      return detail::with_char_output(
+          binary_output,
+          [&](char *out) {
+            return scalar::base64::tail_encode_base64(out, in, input.size(),
+                                                      options);
+          },
+          [](std::size_t n) { return n; });
+    });
   } else
     #endif
   {
@@ -4555,8 +5092,15 @@ binary_to_base64_with_lines(
     base64_options options = base64_default) noexcept {
     #if SIMDUTF_CPLUSPLUS23
   if consteval {
-    return scalar::base64::tail_encode_base64_impl<true>(
-        binary_output.data(), input.data(), input.size(), options, line_length);
+    return detail::with_char_input(input, [&](const char *in) {
+      return detail::with_char_output(
+          binary_output,
+          [&](char *out) {
+            return scalar::base64::tail_encode_base64_impl<true>(
+                out, in, input.size(), options, line_length);
+          },
+          [](std::size_t n) { return n; });
+    });
   } else
     #endif
   {
@@ -4694,9 +5238,13 @@ base64_to_binary(
     last_chunk_handling_options last_chunk_options = loose) noexcept {
     #if SIMDUTF_CPLUSPLUS23
   if consteval {
-    return scalar::base64::base64_to_binary_details_impl(
-        input.data(), input.size(), binary_output.data(), options,
-        last_chunk_options);
+    return detail::with_char_output(
+        binary_output,
+        [&](auto out) {
+          return scalar::base64::base64_to_binary_details_impl(
+              input.data(), input.size(), out, options, last_chunk_options);
+        },
+        [](const full_result &r) { return r.output_count; });
   } else
     #endif
   {
@@ -4768,9 +5316,15 @@ base64_to_binary_details(
     last_chunk_handling_options last_chunk_options = loose) noexcept {
     #if SIMDUTF_CPLUSPLUS23
   if consteval {
-    return scalar::base64::base64_to_binary_details_impl(
-        input.data(), input.size(), binary_output.data(), options,
-        last_chunk_options);
+    return detail::with_char_input(input, [&](auto in) {
+      return detail::with_char_output(
+          binary_output,
+          [&](char *out) {
+            return scalar::base64::base64_to_binary_details_impl(
+                in, input.size(), out, options, last_chunk_options);
+          },
+          [](const full_result &r) { return r.output_count; });
+    });
   } else
     #endif
   {
@@ -4844,9 +5398,13 @@ base64_to_binary_details(
     last_chunk_handling_options last_chunk_options = loose) noexcept {
     #if SIMDUTF_CPLUSPLUS23
   if consteval {
-    return scalar::base64::base64_to_binary_details_impl(
-        input.data(), input.size(), binary_output.data(), options,
-        last_chunk_options);
+    return detail::with_char_output(
+        binary_output,
+        [&](auto out) {
+          return scalar::base64::base64_to_binary_details_impl(
+              input.data(), input.size(), out, options, last_chunk_options);
+        },
+        [](const full_result &r) { return r.output_count; });
   } else
     #endif
   {
@@ -4962,6 +5520,10 @@ base64_valid_or_padding(char16_t input,
  * as well as a stop_before_partial approach, as per the following proposal:
  *
  * https://tc39.es/proposal-arraybuffer-base64/spec/#sec-frombase64
+ *
+ * The base64_to_binary_safe function has negligible overhead compared with
+ * base64_to_binary in the absence of ignorable characters; however, on short
+ * inputs containing ignorable characters, it can be up to three times slower.
  *
  * @param input         the base64 string to process, in ASCII stored as 8-bit
  * or 16-bit units
@@ -5365,6 +5927,21 @@ public:
    */
   simdutf_warn_unused virtual result
   validate_utf8_with_errors(const char *buf, size_t len) const noexcept = 0;
+  /**
+   * Finds the pointer to the first byte of invalid utf8 while counting
+   continuation bytes and four-byte sequences.
+
+   * @param buf the UTF-8 string to validate.
+   * @param len the length of the string in bytes.
+   * @return a utf8_result struct. It contains the length of the valid utf8
+   segment, the error code and the count of continuation bytes and four-byte
+   sequences.
+   *
+   * Returns a utf8_result
+   */
+  virtual simdutf_warn_unused utf8_result
+  validate_utf8_with_counts(const char *buf, size_t len) const noexcept = 0;
+
 #endif // SIMDUTF_FEATURE_UTF8
 
 #if SIMDUTF_FEATURE_ASCII
@@ -5663,7 +6240,7 @@ public:
    * @param latin1_output  the pointer to buffer that can hold conversion result
    * @return a result pair struct (of type simdutf::result containing the two
    * fields error and count) with an error code and either position of the error
-   * (in the input in code units) if any, or the number of code units validated
+   * (in the input in code units) if any, or the number of bytes written
    * if successful.
    */
   simdutf_warn_unused virtual result
@@ -5739,7 +6316,7 @@ public:
    * @param utf16_output  the pointer to buffer that can hold conversion result
    * @return a result pair struct (of type simdutf::result containing the two
    * fields error and count) with an error code and either position of the error
-   * (in the input in code units) if any, or the number of code units validated
+   * (in the input in code units) if any, or the number of char16_t written
    * if successful.
    */
   simdutf_warn_unused virtual result convert_utf8_to_utf16le_with_errors(
@@ -5758,7 +6335,7 @@ public:
    * @param utf16_output  the pointer to buffer that can hold conversion result
    * @return a result pair struct (of type simdutf::result containing the two
    * fields error and count) with an error code and either position of the error
-   * (in the input in code units) if any, or the number of code units validated
+   * (in the input in code units) if any, or the number of char16_t written
    * if successful.
    */
   simdutf_warn_unused virtual result convert_utf8_to_utf16be_with_errors(
@@ -5898,7 +6475,9 @@ public:
    * require in UTF-16LE format.
    *
    * This function does not validate the input. It is acceptable to pass invalid
-   * UTF-8 strings but in such cases the result is implementation defined.
+   * UTF-8 strings. The result is then implementation defined, but it remains a
+   * safe buffer size for convert_utf8_to_utf16le, convert_utf8_to_utf16be and
+   * their _with_errors variants, even when they reject the input.
    *
    * @param input         the UTF-8 string to process
    * @param length        the length of the string in bytes
@@ -5915,7 +6494,9 @@ public:
    * require in UTF-32 format.
    *
    * This function is equivalent to count_utf8. It is acceptable to pass invalid
-   * UTF-8 strings but in such cases the result is implementation defined.
+   * UTF-8 strings. The result is then implementation defined, but it remains a
+   * safe buffer size for convert_utf8_to_utf32 and
+   * convert_utf8_to_utf32_with_errors, even when they reject the input.
    *
    * This function does not validate the input.
    *
@@ -6348,7 +6929,10 @@ public:
    * UTF-8 format.
    *
    * This function does not validate the input. It is acceptable to pass invalid
-   * UTF-16 strings but in such cases the result is implementation defined.
+   * UTF-16 strings. The result is then implementation defined, but it remains a
+   * safe buffer size: convert_utf16le_to_utf8 and
+   * convert_utf16le_to_utf8_with_errors never write more bytes than this
+   * function returns, even when they reject the input.
    *
    * This function is not BOM-aware.
    *
@@ -6366,7 +6950,10 @@ public:
    * UTF-8 format.
    *
    * This function does not validate the input. It is acceptable to pass invalid
-   * UTF-16 strings but in such cases the result is implementation defined.
+   * UTF-16 strings. The result is then implementation defined, but it remains a
+   * safe buffer size: convert_utf16be_to_utf8 and
+   * convert_utf16be_to_utf8_with_errors never write more bytes than this
+   * function returns, even when they reject the input.
    *
    * This function is not BOM-aware.
    *
@@ -6721,7 +7308,10 @@ public:
    * format.
    *
    * This function does not validate the input. It is acceptable to pass invalid
-   * UTF-8 strings but in such cases the result is implementation defined.
+   * UTF-8 strings. The result is then implementation defined, but it remains a
+   * safe buffer size: convert_utf8_to_latin1 and
+   * convert_utf8_to_latin1_with_errors never write more bytes than this
+   * function returns, even when they reject the input.
    *
    * @param input         the UTF-8 string to convert
    * @param length        the length of the string in byte
@@ -7470,17 +8060,16 @@ simdutf_really_inline
   size_t outlen = binary_output.size();
     #if SIMDUTF_CPLUSPLUS23
   if consteval {
-    using CInput = std::decay_t<decltype(*input.data())>;
-    static_assert(std::is_same_v<CInput, char>,
-                  "sorry, the constexpr implementation is for now limited to "
-                  "input of type char");
-    using COutput = std::decay_t<decltype(*binary_output.data())>;
-    static_assert(std::is_same_v<COutput, char>,
-                  "sorry, the constexpr implementation is for now limited to "
-                  "output of type char");
-    auto r = base64_to_binary_safe_impl(
-        input.data(), input.size(), binary_output.data(), outlen, options,
-        last_chunk_options, decode_up_to_bad_char);
+    auto r = detail::with_char_input(input, [&](auto in) {
+      return detail::with_char_output(
+          binary_output,
+          [&](char *out) {
+            return base64_to_binary_safe_impl(in, input.size(), out, outlen,
+                                              options, last_chunk_options,
+                                              decode_up_to_bad_char);
+          },
+          [&](const auto &) { return outlen; });
+    });
     return {r, outlen};
   } else
     #endif
@@ -7509,9 +8098,14 @@ simdutf_really_inline
   size_t outlen = binary_output.size();
       #if SIMDUTF_CPLUSPLUS23
   if consteval {
-    auto r = base64_to_binary_safe_impl(
-        input.data(), input.size(), binary_output.data(), outlen, options,
-        last_chunk_options, decode_up_to_bad_char);
+    auto r = detail::with_char_output(
+        binary_output,
+        [&](auto out) {
+          return base64_to_binary_safe_impl(input.data(), input.size(), out,
+                                            outlen, options, last_chunk_options,
+                                            decode_up_to_bad_char);
+        },
+        [&](const auto &) { return outlen; });
     return {r, outlen};
   } else
       #endif
