@@ -32,7 +32,8 @@ size_t normalize(const char *in, size_t length, char *output) {
     while (p < pmax) {
       size_t consumed = normalize_masked_utf8_to_decomposed<form>(
           reinterpret_cast<const uint8_t *>(in + p), mask,
-          reinterpret_cast<uint8_t **>(out_ptr), *out_ptr - start, &last_ccc);
+          reinterpret_cast<uint8_t **>(out_ptr), *out_ptr - start, length - p,
+          &last_ccc);
       p += consumed;
       mask >>= consumed;
     }

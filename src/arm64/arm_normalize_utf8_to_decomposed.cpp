@@ -37,7 +37,7 @@ void arm_write_8_3_byte_utf8(uint16x8_t in, uint8_t *out) {
 }
 
 void arm_decompose_all_hangul_utf8(uint16x4_t values, uint8_t **out,
-                                   uint8_t *last_ccc) {
+                                   size_t input_remaining, uint8_t *last_ccc) {
   // Hangul jamo are not combining characters
   *last_ccc = 0;
 
@@ -79,7 +79,13 @@ void arm_decompose_all_hangul_utf8(uint16x4_t values, uint8_t **out,
   arm_write_8_3_byte_utf8(low, *out);
   *out += 24;
   if (shuf.len > 24) {
-    arm_write_8_3_byte_utf8(vcombine_u16(high, vdup_n_u16(0)), *out);
+    if (simdutf_likely(input_remaining >= 192)) {
+      arm_write_8_3_byte_utf8(vcombine_u16(high, vdup_n_u16(0)), *out);
+    } else {
+      uint8_t tail[24];
+      arm_write_8_3_byte_utf8(vcombine_u16(high, vdup_n_u16(0)), tail);
+      std::memcpy(*out, tail, shuf.len - 24);
+    }
     *out += shuf.len - 24;
   }
 }
@@ -258,8 +264,8 @@ simdutf_really_inline uint32x4_t arm_full_trie_lookup(uint32x4_t code_points) {
 template <DecomposedForm form>
 void arm_write_non_hangul_fallback(uint16x8_t values, uint16x8_t chars,
                                    uint8_t n_chars, uint8_t **out,
-                                   size_t out_length, const uint8_t *input,
-                                   uint8_t *last_ccc) {
+                                   size_t out_length, size_t input_remaining,
+                                   const uint8_t *input, uint8_t *last_ccc) {
   uint8_t *start = *out;
 
 #ifdef SIMDUTF_REGULAR_VISUAL_STUDIO
@@ -315,9 +321,13 @@ void arm_write_non_hangul_fallback(uint16x8_t values, uint16x8_t chars,
     // NFKD decompositions can get very large (check out 0xFDFA!).
     if constexpr (form == DecomposedForm::NFKD) {
       if (simdutf_unlikely(length > 16)) {
-        vst1q_u8(*out + 16, vld1q_u8(decomp_offset + 16));
-        for (size_t j = 32; j < length; j++) {
-          (*out)[j] = decomp_offset[j];
+        if (simdutf_likely(input_remaining >= 128)) {
+          vst1q_u8(*out + 16, vld1q_u8(decomp_offset + 16));
+          for (size_t j = 32; j < length; j++) {
+            (*out)[j] = decomp_offset[j];
+          }
+        } else {
+          std::memcpy(*out + 16, decomp_offset + 16, length - 16);
         }
       }
     }
@@ -447,7 +457,8 @@ template <DecomposedForm form>
 simdutf_really_inline void
 arm_decompose_non_hangul_utf8(uint8x16_t in, uint16x8_t chars, size_t n_bytes,
                               const uint8_t *input, uint8_t **out,
-                              size_t out_length, uint8_t *last_ccc) {
+                              size_t out_length, size_t input_remaining,
+                              uint8_t *last_ccc) {
   // Each value contains the UTF-8 code point size (from 0 to 3) in the
   // lowest two bits. If there's nothing special about the code point, it
   // will have zero bits past those two bits.
@@ -472,7 +483,7 @@ arm_decompose_non_hangul_utf8(uint8x16_t in, uint16x8_t chars, size_t n_bytes,
     *out += total;
   } else {
     arm_write_non_hangul_fallback<form>(values, chars, 6, out, out_length,
-                                        input, last_ccc);
+                                        input_remaining, input, last_ccc);
   }
 }
 
@@ -487,7 +498,7 @@ template <DecomposedForm form>
 simdutf_really_inline void
 arm_decompose_utf8(uint8x16_t in, uint16x4_t chars, size_t n_bytes,
                    const uint8_t *input, uint8_t **out, size_t out_length,
-                   uint8_t *last_ccc) {
+                   size_t input_remaining, uint8_t *last_ccc) {
   uint16x4_t hangul_mask = arm_hangul_mask(chars);
   bool hangul_result = vmaxv_u16(hangul_mask) > 0;
   uint16x4_t values = arm_trie_lookup<form>(chars);
@@ -513,7 +524,8 @@ arm_decompose_utf8(uint8x16_t in, uint16x4_t chars, size_t n_bytes,
   } else if (!hangul_result) {
     arm_write_non_hangul_fallback<form>(vcombine_u16(values, vdup_n_u16(0)),
                                         vcombine_u16(chars, vdup_n_u16(0)), 4,
-                                        out, out_length, input, last_ccc);
+                                        out, out_length, input_remaining, input,
+                                        last_ccc);
   } else if (hangul_result && !decomp_result) {
     arm_decompose_hangul_utf8<4>(chars, hangul_mask, values, out, input,
                                  last_ccc);
@@ -557,7 +569,8 @@ simdutf_really_inline void arm_decompose_supplementary_utf8(
 template <DecomposedForm form>
 simdutf_really_inline void
 arm_decompose_small_utf8(uint16x8_t chars, const uint8_t *input, uint8_t **out,
-                         size_t out_length, uint8_t *last_ccc) {
+                         size_t out_length, size_t input_remaining,
+                         uint8_t *last_ccc) {
   uint8_t *start = *out;
 #if SIMDUTF_REGULAR_VISUAL_STUDIO
   uint16_t chars_buf[8];
@@ -597,9 +610,13 @@ arm_decompose_small_utf8(uint16x8_t chars, const uint8_t *input, uint8_t **out,
     vst1q_u8(*out, vld1q_u8(decomp_offset));
     if constexpr (form == DecomposedForm::NFKD) {
       if (simdutf_unlikely(length > 16)) {
-        vst1q_u8(*out + 16, vld1q_u8(decomp_offset + 16));
-        for (size_t j = 32; j < length; j++) {
-          (*out)[j] = decomp_offset[j];
+        if (simdutf_likely(input_remaining >= 128)) {
+          vst1q_u8(*out + 16, vld1q_u8(decomp_offset + 16));
+          for (size_t j = 32; j < length; j++) {
+            (*out)[j] = decomp_offset[j];
+          }
+        } else {
+          std::memcpy(*out + 16, decomp_offset + 16, length - 16);
         }
       }
     }
@@ -621,6 +638,7 @@ arm_decompose_small_utf8(uint16x8_t chars, const uint8_t *input, uint8_t **out,
 template <DecomposedForm form>
 size_t normalize_masked_utf8_to_decomposed(const uint8_t *input, uint64_t mask,
                                            uint8_t **out, size_t out_length,
+                                           size_t input_remaining,
                                            uint8_t *last_ccc) {
   // Count trailing ones to get the number of ASCII bytes at the start of input.
   // We skip ASCII eagerly because, even if the number of ASCII bytes is small,
@@ -631,7 +649,11 @@ size_t normalize_masked_utf8_to_decomposed(const uint8_t *input, uint64_t mask,
   int t1 = trailing_zeroes(~mask);
   if (t1 > 2) {
     size_t min = t1 > 52 ? 52 : t1;
-    arm_memcpy_small(*out, input);
+    if (simdutf_likely(input_remaining >= 256)) {
+      arm_memcpy_small(*out, input);
+    } else {
+      std::memcpy(*out, input, min);
+    }
     *out += min;
     *last_ccc = 0;
     return min;
@@ -655,13 +677,14 @@ size_t normalize_masked_utf8_to_decomposed(const uint8_t *input, uint64_t mask,
     // https://www.unicode.org/versions/Unicode17.0.0/core-spec/chapter-3/#G59401
     if (min >= scalar::normalization::s_base &&
         max < scalar::normalization::s_base + scalar::normalization::s_count) {
-      internal::arm_decompose_all_hangul_utf8(chars, out, last_ccc);
+      internal::arm_decompose_all_hangul_utf8(chars, out, input_remaining,
+                                              last_ccc);
       return 12;
     }
 
     // Fallback path for four 3-byte characters.
     internal::arm_decompose_utf8<form>(in, chars, 12, input, out, out_length,
-                                       last_ccc);
+                                       input_remaining, last_ccc);
     return 12;
   }
 
@@ -669,8 +692,8 @@ size_t normalize_masked_utf8_to_decomposed(const uint8_t *input, uint64_t mask,
   if (sml_mask == 0xAAA) {
     // Precomposed Hangul syllables are not possible in 2-byte code points.
     uint16x8_t chars = arm_parse_2_byte_utf8(in);
-    internal::arm_decompose_non_hangul_utf8<form>(in, chars, 12, input, out,
-                                                  out_length, last_ccc);
+    internal::arm_decompose_non_hangul_utf8<form>(
+        in, chars, 12, input, out, out_length, input_remaining, last_ccc);
     return 12;
   }
 
@@ -681,18 +704,18 @@ size_t normalize_masked_utf8_to_decomposed(const uint8_t *input, uint64_t mask,
     // Six one to two byte code points totaling <= 8 bytes in size
     uint16x8_t chars = arm_parse_6_12_utf8(in, idx);
     internal::arm_decompose_small_utf8<form>(chars, input, out, out_length,
-                                             last_ccc);
+                                             input_remaining, last_ccc);
   } else if (idx < 64) {
     // Six one to two byte code points. Precomposed Hangul syllables are
     // not possible in one to two byte code points.
     uint16x8_t chars = arm_parse_6_12_utf8(in, idx);
-    internal::arm_decompose_non_hangul_utf8<form>(in, chars, n_bytes, input,
-                                                  out, out_length, last_ccc);
+    internal::arm_decompose_non_hangul_utf8<form>(
+        in, chars, n_bytes, input, out, out_length, input_remaining, last_ccc);
   } else if (idx < 145) {
     // Four code points.
     uint16x4_t chars = arm_parse_4_123_utf8(in, idx);
     internal::arm_decompose_utf8<form>(in, chars, n_bytes, input, out,
-                                       out_length, last_ccc);
+                                       out_length, input_remaining, last_ccc);
   } else if (idx < 209) {
     uint32x4_t chars;
     if (sml_mask == 0x888) {

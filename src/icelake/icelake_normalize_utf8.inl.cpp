@@ -24,13 +24,18 @@ simdutf_really_inline void icelake_copy64(uint8_t *dst, const uint8_t *src) {
 template <DecomposedForm form>
 size_t normalize_masked_utf8_to_decomposed(const uint8_t *input, uint64_t mask,
                                            uint8_t **out, size_t out_length,
+                                           size_t input_remaining,
                                            uint8_t *last_ccc) {
   // Eagerly skip a leading ASCII run. `~mask` trailing zeros == number of
   // leading ASCII bytes. Matches the arm64 kernel's threshold.
   int t1 = int(_tzcnt_u64(~mask));
   if (t1 > 2) {
     size_t min = t1 > 52 ? 52 : size_t(t1);
-    internal::icelake_copy64(*out, input);
+    if (simdutf_likely(input_remaining >= 256)) {
+      internal::icelake_copy64(*out, input);
+    } else {
+      std::memcpy(*out, input, min);
+    }
     *out += min;
     *last_ccc = 0;
     return min;
@@ -182,7 +187,11 @@ size_t normalize_masked_utf8_to_composed(const uint8_t *input,
   int t1 = int(_tzcnt_u64(~mask));
   if (t1 > 2) {
     size_t min = t1 > 52 ? 52 : size_t(t1);
-    internal::icelake_copy64(*out, input);
+    if (simdutf_likely(input_length - offset >= 256)) {
+      internal::icelake_copy64(*out, input);
+    } else {
+      std::memcpy(*out, input, min);
+    }
     *out += min;
     *last_ccc = 0;
     // ASCII is stable, so the last byte we just copied is a boundary.
@@ -346,7 +355,8 @@ size_t icelake_normalize_utf8_to_decomposed(const char *in, size_t length,
     while (p < pmax) {
       size_t consumed = normalize_masked_utf8_to_decomposed<form>(
           reinterpret_cast<const uint8_t *>(in + p), mask,
-          reinterpret_cast<uint8_t **>(out_ptr), *out_ptr - start, &last_ccc);
+          reinterpret_cast<uint8_t **>(out_ptr), *out_ptr - start, length - p,
+          &last_ccc);
       p += consumed;
       mask >>= consumed;
     }

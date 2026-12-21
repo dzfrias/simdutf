@@ -229,7 +229,12 @@ size_t normalize_masked_utf8_to_composed(const uint8_t *input,
   int t1 = trailing_zeroes(~mask);
   if (t1 > 2) {
     size_t min = t1 > 52 ? 52 : t1;
-    arm_memcpy_small(*out, input);
+    size_t input_remaining = input_length - size_t(input - input_base);
+    if (simdutf_likely(input_remaining >= 256)) {
+      arm_memcpy_small(*out, input);
+    } else {
+      std::memcpy(*out, input, min);
+    }
     *out += min;
     *last_ccc = 0;
     // ASCII is stable, so the last byte we just copied is a boundary.
